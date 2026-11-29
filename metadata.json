@@ -1,0 +1,6 @@
+{
+  "name": "AquaLedger WBCS",
+  "description": "Water Billing and Collection System with real-time team collaboration, automated operational task tracking, meter reading, billing, payments, ledgers, and financial accounting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

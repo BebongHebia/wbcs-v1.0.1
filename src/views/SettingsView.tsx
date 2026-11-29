@@ -1,0 +1,494 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Database, Download, Plus, Save, Trash2, Upload } from 'lucide-react';
+import { apiRequest } from '../lib/api.ts';
+import { confirmAction, showErrorAlert, showSuccessToast } from '../lib/swal.ts';
+import { formatPeso } from '../shared/permissions.ts';
+import type { SystemSettings, UserRecord, WaterRateConfig } from '../shared/types.ts';
+
+interface SettingsViewProps {
+  user: UserRecord;
+  onSettingsSaved: (settings: SystemSettings) => void;
+  refreshTrigger: number;
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  user,
+  onSettingsSaved,
+  refreshTrigger,
+}) => {
+  const [settings, setSettings] = useState<SystemSettings | null>(null);
+  const [rates, setRates] = useState<WaterRateConfig[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [newRate, setNewRate] = useState({
+    consumerType: 'Residential',
+    minimumCubicMeters: '10',
+    minimumChargePesos: '90',
+    excessRatePesos: '11',
+    effectiveDate: new Date().toISOString().slice(0, 10),
+  });
+
+  const isAdmin = user.role === 'Admin';
+
+  const load = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ settings: SystemSettings; rates: WaterRateConfig[] }>('/api/settings');
+      setSettings(res.settings);
+      setRates(res.rates);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load settings.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load, refreshTrigger]);
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settings) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ settings: SystemSettings }>('/api/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          providerName: settings.providerName,
+          providerAddress: settings.providerAddress,
+          receiptPrefix: settings.receiptPrefix,
+          billPrefix: settings.billPrefix,
+          minimumInstallmentPesos: settings.minimumInstallmentCents / 100,
+          reconnectionFeePesos: settings.reconnectionFeeCents / 100,
+          standardInstallationFeePesos: settings.standardInstallationFeeCents / 100,
+          penaltyPercentage: settings.penaltyPercentage,
+          penaltyBasis: settings.penaltyBasis,
+          penaltyFrequency: settings.penaltyFrequency,
+          penaltyGracePeriodDays: settings.penaltyGracePeriodDays,
+          maxPenaltyPesos: settings.maxPenaltyCents / 100,
+          disconnectionOverdueDaysThreshold: settings.disconnectionOverdueDaysThreshold,
+          disconnectionUnpaidBillsThreshold: settings.disconnectionUnpaidBillsThreshold,
+          dueDateDaysAfterBilling: settings.dueDateDaysAfterBilling,
+          billingCycle: settings.billingCycle,
+          abnormalConsumptionMultiplier: settings.abnormalConsumptionMultiplier,
+          sessionTimeoutMinutes: settings.sessionTimeoutMinutes,
+        }),
+      });
+      setSettings(res.settings);
+      onSettingsSaved(res.settings);
+      setNotice('System configuration saved and logged to the Audit Trail.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save settings.');
+    }
+  };
+
+  const handleAddRate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    try {
+      await apiRequest('/api/rates', {
+        method: 'POST',
+        body: JSON.stringify({
+          consumerType: newRate.consumerType,
+          minimumCubicMeters: Number(newRate.minimumCubicMeters),
+          minimumChargePesos: Number(newRate.minimumChargePesos),
+          excessRatePesos: Number(newRate.excessRatePesos),
+          effectiveDate: newRate.effectiveDate,
+        }),
+      });
+      setNotice('New water rate schedule added (finalized historical bills remain unchanged).');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save water rate.');
+    }
+  };
+
+  const handleExportBackup = async () => {
+    try {
+      const data = await apiRequest<unknown>('/api/backup/export');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `wbcs-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Backup export failed.');
+    }
+  };
+
+  const handleDownloadMysqlSchema = async () => {
+    try {
+      const sql = await apiRequest<string>('/api/backup/mysql-schema');
+      const blob = new Blob([sql], { type: 'text/sql' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'wbcs_mysql_schema.sql';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Schema download failed.');
+    }
+  };
+
+  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      await apiRequest('/api/backup/restore', {
+        method: 'POST',
+        body: JSON.stringify(parsed),
+      });
+      setNotice('Database backup restored cleanly.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid backup file.');
+    }
+  };
+
+  const handleSeedSample = async () => {
+    try {
+      await apiRequest('/api/backup/seed-sample', { method: 'POST' });
+      setNotice('Representative sample JSON seed dataset loaded.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sample seed failed.');
+    }
+  };
+
+  const handleResetClean = async () => {
+    const confirmed = await confirmAction({
+      title: 'Clear All Operational Data?',
+      text: 'This permanently deletes all consumers, employees, readings, bills, payments, installations, disconnections, complaints, tasks, ledgers, notifications, and audit logs so you can test from a clean start.',
+      confirmButtonText: 'Yes, Clear Everything',
+    });
+    if (!confirmed) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await apiRequest('/api/backup/reset-clean', { method: 'POST' });
+      await showSuccessToast('All operational data cleared.');
+      setNotice('All operational data cleared. Workspace is ready for fresh testing.');
+      await load();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to clear operational data.';
+      setError(msg);
+      await showErrorAlert('Reset Failed', msg);
+    }
+  };
+
+  if (!settings) return <div className="p-6 text-sm text-slate-500">Loading settings...</div>;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+          System Settings, Water Rates &amp; Backup
+        </h2>
+        <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+          All configuration changes are logged with previous/new values · Changing rates never alters previously generated bills
+        </p>
+      </div>
+
+      {error && (
+        <div className="rounded-md border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="rounded-md border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200">
+          {notice}
+        </div>
+      )}
+
+      {/* Water Rates Configuration (Section 5.2) */}
+      <div className="grid gap-6 lg:grid-cols-12">
+        <div className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-7 dark:border-slate-800 dark:bg-slate-900">
+          <h3 className="font-display text-sm font-semibold">Active &amp; Historical Water Rate Schedule</h3>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800">
+                  <th className="py-2">Consumer Type</th>
+                  <th className="py-2 text-right">Min m³</th>
+                  <th className="py-2 text-right">Min Charge</th>
+                  <th className="py-2 text-right">Excess / m³</th>
+                  <th className="py-2 text-right">Effective Date</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {rates.map((r) => (
+                  <tr key={r.id}>
+                    <td className="py-2 font-medium">{r.consumerType}</td>
+                    <td className="py-2 text-right font-mono tabular-nums">{r.minimumCubicMeters} m³</td>
+                    <td className="py-2 text-right font-mono tabular-nums">{formatPeso(r.minimumChargeCents)}</td>
+                    <td className="py-2 text-right font-mono tabular-nums">{formatPeso(r.excessRatePerCubicCents)}</td>
+                    <td className="py-2 text-right font-mono">{r.effectiveDate}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <form
+          onSubmit={handleAddRate}
+          className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5 dark:border-slate-800 dark:bg-slate-900"
+        >
+          <h3 className="font-display text-sm font-semibold">Publish New Rate Schedule</h3>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium">Consumer Classification</label>
+              <select
+                value={newRate.consumerType}
+                onChange={(e) => setNewRate({ ...newRate, consumerType: e.target.value })}
+                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+              >
+                {settings.consumerTypes.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium">Min Cubic Meters</label>
+              <input
+                type="number"
+                required
+                min={1}
+                value={newRate.minimumCubicMeters}
+                onChange={(e) => setNewRate({ ...newRate, minimumCubicMeters: e.target.value })}
+                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium">Minimum Charge (₱)</label>
+              <input
+                type="number"
+                required
+                min={0}
+                step="0.01"
+                value={newRate.minimumChargePesos}
+                onChange={(e) => setNewRate({ ...newRate, minimumChargePesos: e.target.value })}
+                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium">Excess Rate / m³ (₱)</label>
+              <input
+                type="number"
+                required
+                min={0}
+                step="0.01"
+                value={newRate.excessRatePesos}
+                onChange={(e) => setNewRate({ ...newRate, excessRatePesos: e.target.value })}
+                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium">Effective Date</label>
+              <input
+                type="date"
+                required
+                value={newRate.effectiveDate}
+                onChange={(e) => setNewRate({ ...newRate, effectiveDate: e.target.value })}
+                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+          </div>
+          <button
+            type="submit"
+            className="mt-4 flex w-full items-center justify-center gap-1.5 rounded-md bg-blue-900 px-4 py-2 text-xs font-medium text-white hover:bg-blue-950"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Effective Rate
+          </button>
+        </form>
+      </div>
+
+      {/* System Rules Form (Section 15) */}
+      <form
+        onSubmit={handleSaveSettings}
+        className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+      >
+        <h3 className="font-display text-sm font-semibold">Operational, Penalty &amp; Security Policies</h3>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-medium">Water Provider Name (Admin Only)</label>
+            <input
+              type="text"
+              disabled={!isAdmin}
+              value={settings.providerName}
+              onChange={(e) => setSettings({ ...settings, providerName: e.target.value })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium">Bill Prefix (Admin Only)</label>
+            <input
+              type="text"
+              disabled={!isAdmin}
+              value={settings.billPrefix}
+              onChange={(e) => setSettings({ ...settings, billPrefix: e.target.value })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium">Receipt Prefix (Admin Only)</label>
+            <input
+              type="text"
+              disabled={!isAdmin}
+              value={settings.receiptPrefix}
+              onChange={(e) => setSettings({ ...settings, receiptPrefix: e.target.value })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium">Minimum Installment (₱)</label>
+            <input
+              type="number"
+              value={settings.minimumInstallmentCents / 100}
+              onChange={(e) => setSettings({ ...settings, minimumInstallmentCents: Math.round(Number(e.target.value) * 100) })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium">Reconnection Fee (₱)</label>
+            <input
+              type="number"
+              value={settings.reconnectionFeeCents / 100}
+              onChange={(e) => setSettings({ ...settings, reconnectionFeeCents: Math.round(Number(e.target.value) * 100) })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium">Standard Installation Fee (₱)</label>
+            <input
+              type="number"
+              value={settings.standardInstallationFeeCents / 100}
+              onChange={(e) => setSettings({ ...settings, standardInstallationFeeCents: Math.round(Number(e.target.value) * 100) })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium">Penalty Percentage (%)</label>
+            <input
+              type="number"
+              step="0.5"
+              value={settings.penaltyPercentage}
+              onChange={(e) => setSettings({ ...settings, penaltyPercentage: Number(e.target.value) })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium">Penalty Grace Period (Days)</label>
+            <input
+              type="number"
+              value={settings.penaltyGracePeriodDays}
+              onChange={(e) => setSettings({ ...settings, penaltyGracePeriodDays: Number(e.target.value) })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium">Disconnection Threshold (Overdue Days)</label>
+            <input
+              type="number"
+              value={settings.disconnectionOverdueDaysThreshold}
+              onChange={(e) => setSettings({ ...settings, disconnectionOverdueDaysThreshold: Number(e.target.value) })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium">Abnormal Reading Multiplier (× Avg)</label>
+            <input
+              type="number"
+              step="0.05"
+              value={settings.abnormalConsumptionMultiplier}
+              onChange={(e) => setSettings({ ...settings, abnormalConsumptionMultiplier: Number(e.target.value) })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium">Session Inactivity Timeout (Mins)</label>
+            <input
+              type="number"
+              min={5}
+              disabled={!isAdmin}
+              value={settings.sessionTimeoutMinutes}
+              onChange={(e) => setSettings({ ...settings, sessionTimeoutMinutes: Number(e.target.value) })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+        </div>
+        <div className="mt-5 flex justify-end">
+          <button
+            type="submit"
+            className="flex items-center gap-1.5 rounded-md bg-blue-900 px-4 py-2 text-xs font-medium text-white hover:bg-blue-950"
+          >
+            <Save className="h-3.5 w-3.5" />
+            Save System Configuration
+          </button>
+        </div>
+      </form>
+
+      {/* Admin Backup & Restore (Section 20) */}
+      {isAdmin && (
+        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center gap-2">
+            <Database className="h-4 w-4 text-blue-800 dark:text-blue-400" />
+            <h3 className="font-display text-sm font-semibold">
+              Database Backup, JSON Seed Import &amp; MySQL Schema (Admin Only)
+            </h3>
+          </div>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Export operational JSON snapshots, restore from backup, import representative sample seed records, or download the production MySQL DDL schema.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => void handleExportBackup()}
+              className="flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export JSON Backup
+            </button>
+            <label className="flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
+              <Upload className="h-3.5 w-3.5" />
+              Restore from JSON
+              <input type="file" accept="application/json" onChange={(e) => void handleRestoreFile(e)} className="hidden" />
+            </label>
+            <button
+              type="button"
+              onClick={() => void handleSeedSample()}
+              className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+            >
+              Reload Sample JSON Seed Data
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleResetClean()}
+              className="flex items-center gap-1.5 rounded-md border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 hover:bg-red-100 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Clear All Operational Data
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDownloadMysqlSchema()}
+              className="flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:bg-slate-800"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Download MySQL DDL Schema
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
