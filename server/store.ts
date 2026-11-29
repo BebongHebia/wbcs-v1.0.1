@@ -25,6 +25,7 @@ import type {
   WaterRateConfig,
 } from '../src/shared/types.ts';
 import { formatAccountNumber } from '../src/shared/permissions.ts';
+import { enqueueMysqlSync, initMysqlPersistence } from './mysql-store.ts';
 import { hashPassword } from './security.ts';
 
 export interface WbcsDatabase {
@@ -1409,6 +1410,29 @@ class StoreManager {
     this.db = this.loadOrInit();
   }
 
+  private normalizeLoadedDb(parsed: WbcsDatabase): { db: WbcsDatabase; mutated: boolean } {
+    let mutated = false;
+    if (!Array.isArray(parsed.employeeRoles)) {
+      parsed.employeeRoles = defaultEmployeeRoles();
+      mutated = true;
+    }
+    if (!Array.isArray(parsed.employees)) {
+      parsed.employees = [];
+      mutated = true;
+    }
+    if (parsed.counters && typeof parsed.counters.employeeSeq !== 'number') {
+      parsed.counters.employeeSeq = parsed.employees.length + 1;
+      mutated = true;
+    }
+    for (const requiredType of ['Residential', 'Commercial', 'Industrial', 'Government', 'Institutional']) {
+      if (!parsed.settings.consumerTypes.includes(requiredType)) {
+        parsed.settings.consumerTypes.push(requiredType);
+        mutated = true;
+      }
+    }
+    return { db: parsed, mutated };
+  }
+
   private loadOrInit(): WbcsDatabase {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -1418,27 +1442,9 @@ class StoreManager {
         const raw = fs.readFileSync(STORE_PATH, 'utf8');
         const parsed = JSON.parse(raw) as WbcsDatabase;
         if (parsed && Array.isArray(parsed.users) && parsed.settings) {
-          let mutated = false;
-          if (!Array.isArray(parsed.employeeRoles)) {
-            parsed.employeeRoles = defaultEmployeeRoles();
-            mutated = true;
-          }
-          if (!Array.isArray(parsed.employees)) {
-            parsed.employees = [];
-            mutated = true;
-          }
-          if (parsed.counters && typeof parsed.counters.employeeSeq !== 'number') {
-            parsed.counters.employeeSeq = parsed.employees.length + 1;
-            mutated = true;
-          }
-          for (const requiredType of ['Residential', 'Commercial', 'Industrial', 'Government', 'Institutional']) {
-            if (!parsed.settings.consumerTypes.includes(requiredType)) {
-              parsed.settings.consumerTypes.push(requiredType);
-              mutated = true;
-            }
-          }
-          if (mutated) this.save(parsed);
-          return parsed;
+          const { db, mutated } = this.normalizeLoadedDb(parsed);
+          if (mutated) this.save(db);
+          return db;
         }
       } catch {
         // Fallback to fresh store if file is unreadable
@@ -1455,6 +1461,14 @@ class StoreManager {
     return fresh;
   }
 
+  async initStorage(): Promise<void> {
+    const mysqlDb = await initMysqlPersistence(this.db);
+    if (mysqlDb && Array.isArray(mysqlDb.users) && mysqlDb.settings) {
+      const { db } = this.normalizeLoadedDb(mysqlDb);
+      this.db = db;
+    }
+  }
+
   save(target: WbcsDatabase = this.db): void {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -1462,6 +1476,7 @@ class StoreManager {
     const tmpPath = `${STORE_PATH}.${crypto.randomUUID()}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(target, null, 2), 'utf8');
     fs.renameSync(tmpPath, STORE_PATH);
+    enqueueMysqlSync(target);
   }
 
   isSystemBootstrapped(): boolean {

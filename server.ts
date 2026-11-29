@@ -198,6 +198,7 @@ function consumerHasHistory(consumerId: string): boolean {
 }
 
 async function startServer() {
+  await store.initStorage();
   const app = express();
   app.use(express.json({ limit: '5mb' }));
 
