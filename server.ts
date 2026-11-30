@@ -11,6 +11,7 @@ import {
   generateMysqlDdlScript,
   selectEffectiveRate,
 } from './server/billing-engine.ts';
+import { getMysqlStatusInfo } from './server/mysql-store.ts';
 import { RealtimeHub } from './server/realtime.ts';
 import {
   createSessionToken,
@@ -3830,14 +3831,35 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/backup/reset-clean', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.get('/api/backup/status', requireAuth, (req: AuthenticatedRequest, res) => {
     if (req.authUser?.role !== 'Admin') {
-      res.status(403).json({ error: 'Only Admin can clear all operational data.' });
+      res.status(403).json({ error: 'Only Admin can view database storage status.' });
       return;
     }
-    store.resetOperationalData();
-    broadcastChange('dashboard', 'All operational data cleared for fresh testing', req.authUser);
-    res.json({ ok: true });
+    const adminUsers = store.db.users.filter((u) => u.role === 'Admin' || u.isProtectedAdmin).length;
+    res.json({
+      jsonStore: 'data/wbcs-store.json',
+      mysql: getMysqlStatusInfo(),
+      totalUsers: store.db.users.length,
+      adminUsers,
+      nonAdminUsers: Math.max(0, store.db.users.length - adminUsers),
+    });
+  });
+
+  app.post('/api/backup/reset-clean', requireAuth, async (req: AuthenticatedRequest, res) => {
+    if (req.authUser?.role !== 'Admin') {
+      res.status(403).json({ error: 'Only Admin can delete database records.' });
+      return;
+    }
+    const body = (req.body || {}) as { keepOnlyAdminUsers?: boolean; confirmationText?: string };
+    if (String(body.confirmationText || '').trim().toUpperCase() !== 'DELETE ALL') {
+      res.status(400).json({ error: 'Confirmation failed. Type "DELETE ALL" to wipe the databases.' });
+      return;
+    }
+    const keepOnlyAdminUsers = body.keepOnlyAdminUsers !== false;
+    const result = await store.resetDatabaseAndSync({ keepOnlyAdminUsers });
+    broadcastChange('dashboard', 'All JSON and MySQL database data deleted (Admin users preserved)', req.authUser);
+    res.json({ ok: true, ...result });
   });
 
   app.post('/api/backup/restore', requireAuth, (req: AuthenticatedRequest, res) => {

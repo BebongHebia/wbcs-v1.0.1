@@ -26,8 +26,8 @@ import type {
   WaterRateConfig,
 } from '../src/shared/types.ts';
 import { formatAccountNumber } from '../src/shared/permissions.ts';
-import { enqueueMysqlSync, initMysqlPersistence } from './mysql-store.ts';
-import { hashPassword } from './security.ts';
+import { enqueueMysqlSync, initMysqlPersistence, syncMysqlNow } from './mysql-store.ts';
+import { hashPassword, revokeNonAdminSessions } from './security.ts';
 
 export interface WbcsDatabase {
   users: ServerUserRecord[];
@@ -1552,13 +1552,17 @@ class StoreManager {
     }
   }
 
-  save(target: WbcsDatabase = this.db): void {
+  private writeJsonFile(target: WbcsDatabase): void {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
     const tmpPath = `${STORE_PATH}.${crypto.randomUUID()}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(target, null, 2), 'utf8');
     fs.renameSync(tmpPath, STORE_PATH);
+  }
+
+  save(target: WbcsDatabase = this.db): void {
+    this.writeJsonFile(target);
     enqueueMysqlSync(target);
   }
 
@@ -1731,6 +1735,44 @@ class StoreManager {
       adminClaimed: this.db.adminClaimed,
     };
     this.save();
+  }
+
+  async resetDatabaseAndSync(options?: { keepOnlyAdminUsers?: boolean }): Promise<{
+    jsonCleared: boolean;
+    mysqlEnabled: boolean;
+    mysqlSynced: boolean;
+    mysqlError?: string;
+    preservedUsersCount: number;
+    deletedUsersCount: number;
+    revokedSessionsCount: number;
+  }> {
+    const keepOnlyAdminUsers = options?.keepOnlyAdminUsers !== false;
+    const previousUsers = this.db.users;
+    const preservedUsers = keepOnlyAdminUsers
+      ? previousUsers.filter((u) => u.role === 'Admin' || u.isProtectedAdmin)
+      : previousUsers;
+    const deletedUsersCount = previousUsers.length - preservedUsers.length;
+    const revokedSessionsCount = keepOnlyAdminUsers ? revokeNonAdminSessions() : 0;
+
+    const empty = createEmptyOperationalData();
+    this.db = {
+      users: preservedUsers,
+      ...empty,
+      adminClaimed: preservedUsers.some((u) => u.role === 'Admin' || u.isProtectedAdmin) || this.db.adminClaimed,
+    };
+
+    this.writeJsonFile(this.db);
+    const mysqlResult = await syncMysqlNow(this.db);
+
+    return {
+      jsonCleared: true,
+      mysqlEnabled: mysqlResult.enabled,
+      mysqlSynced: mysqlResult.synced,
+      mysqlError: mysqlResult.error,
+      preservedUsersCount: preservedUsers.length,
+      deletedUsersCount,
+      revokedSessionsCount,
+    };
   }
 
   sanitizeUser(user: ServerUserRecord): UserRecord {

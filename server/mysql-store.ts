@@ -33,6 +33,7 @@ export function getMysqlConfigFromEnv(): MysqlConfig | null {
 }
 
 let pool: Pool | null = null;
+let activeMysqlConfig: MysqlConfig | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
 
 const SCHEMA_STATEMENTS: string[] = [
@@ -1092,6 +1093,7 @@ export async function initMysqlPersistence(fallbackDb: WbcsDatabase): Promise<Wb
       connectTimeout: 4000,
       charset: 'utf8mb4',
     });
+    activeMysqlConfig = cfg;
 
     for (const ddl of SCHEMA_STATEMENTS) {
       await pool.query(ddl);
@@ -1117,6 +1119,7 @@ export async function initMysqlPersistence(fallbackDb: WbcsDatabase): Promise<Wb
       }
       pool = null;
     }
+    activeMysqlConfig = null;
     const reason = err instanceof Error ? err.message : String(err);
     console.warn(`MySQL connection unavailable (${cfg.host}:${cfg.port}/${cfg.database}: ${reason}). Falling back to local JSON store.`);
     return null;
@@ -1127,6 +1130,23 @@ export function isMysqlEnabled(): boolean {
   return pool !== null;
 }
 
+export function getMysqlStatusInfo(): {
+  enabled: boolean;
+  host?: string;
+  port?: number;
+  database?: string;
+} {
+  if (!pool || !activeMysqlConfig) {
+    return { enabled: false };
+  }
+  return {
+    enabled: true,
+    host: activeMysqlConfig.host,
+    port: activeMysqlConfig.port,
+    database: activeMysqlConfig.database,
+  };
+}
+
 export function enqueueMysqlSync(db: WbcsDatabase): void {
   if (!pool) return;
   const snapshot = JSON.parse(JSON.stringify(db)) as WbcsDatabase;
@@ -1135,4 +1155,30 @@ export function enqueueMysqlSync(db: WbcsDatabase): void {
     .catch((err) => {
       console.error('MySQL sync failed:', err);
     });
+}
+
+export async function syncMysqlNow(db: WbcsDatabase): Promise<{
+  enabled: boolean;
+  synced: boolean;
+  error?: string;
+}> {
+  if (!pool) {
+    return { enabled: false, synced: false };
+  }
+  const snapshot = JSON.parse(JSON.stringify(db)) as WbcsDatabase;
+  let syncError: string | undefined;
+  writeQueue = writeQueue.then(async () => {
+    try {
+      await writeDatabaseToMysql(snapshot);
+    } catch (err) {
+      syncError = err instanceof Error ? err.message : String(err);
+      console.error('Immediate MySQL sync failed:', err);
+    }
+  });
+  await writeQueue;
+  return {
+    enabled: true,
+    synced: !syncError,
+    error: syncError,
+  };
 }

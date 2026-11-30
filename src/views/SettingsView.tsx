@@ -1,9 +1,33 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Database, Download, Plus, Save, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, Database, Download, Plus, Save, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
-import { confirmAction, showErrorAlert, showSuccessToast } from '../lib/swal.ts';
+import { showErrorAlert, showSuccessToast, showWarningAlert } from '../lib/swal.ts';
 import { formatPeso } from '../shared/permissions.ts';
 import type { SystemSettings, UserRecord, WaterRateConfig } from '../shared/types.ts';
+
+interface BackupStatus {
+  jsonStore: string;
+  mysql: {
+    enabled: boolean;
+    host?: string;
+    port?: number;
+    database?: string;
+  };
+  totalUsers: number;
+  adminUsers: number;
+  nonAdminUsers: number;
+}
+
+interface ResetDatabaseResponse {
+  ok: boolean;
+  jsonCleared: boolean;
+  mysqlEnabled: boolean;
+  mysqlSynced: boolean;
+  mysqlError?: string;
+  preservedUsersCount: number;
+  deletedUsersCount: number;
+  revokedSessionsCount: number;
+}
 
 interface SettingsViewProps {
   user: UserRecord;
@@ -29,17 +53,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     effectiveDate: new Date().toISOString().slice(0, 10),
   });
 
+  const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
+  const [wipeModalOpen, setWipeModalOpen] = useState(false);
+  const [wipeKeepOnlyAdminUsers, setWipeKeepOnlyAdminUsers] = useState(true);
+  const [wipeConfirmText, setWipeConfirmText] = useState('');
+  const [wiping, setWiping] = useState(false);
+
   const isAdmin = user.role === 'Admin';
 
   const load = useCallback(async () => {
     try {
-      const res = await apiRequest<{ settings: SystemSettings; rates: WaterRateConfig[] }>('/api/settings');
-      setSettings(res.settings);
-      setRates(res.rates);
+      const [settingsRes, statusRes] = await Promise.all([
+        apiRequest<{ settings: SystemSettings; rates: WaterRateConfig[] }>('/api/settings'),
+        isAdmin ? apiRequest<BackupStatus>('/api/backup/status') : Promise.resolve(null),
+      ]);
+      setSettings(settingsRes.settings);
+      setRates(settingsRes.rates);
+      if (statusRes) {
+        setBackupStatus(statusRes);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load settings.');
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     void load();
@@ -161,24 +197,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleResetClean = async () => {
-    const confirmed = await confirmAction({
-      title: 'Clear All Operational Data?',
-      text: 'This permanently deletes all consumers, employees, readings, bills, payments, installations, disconnections, complaints, tasks, ledgers, notifications, and audit logs so you can test from a clean start.',
-      confirmButtonText: 'Yes, Clear Everything',
-    });
-    if (!confirmed) return;
+  const openWipeModal = () => {
+    setWipeKeepOnlyAdminUsers(true);
+    setWipeConfirmText('');
+    setWipeModalOpen(true);
+  };
+
+  const handleConfirmDatabaseWipe = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || wipeConfirmText.trim().toUpperCase() !== 'DELETE ALL') return;
     setError(null);
     setNotice(null);
+    setWiping(true);
     try {
-      await apiRequest('/api/backup/reset-clean', { method: 'POST' });
-      await showSuccessToast('All operational data cleared.');
-      setNotice('All operational data cleared. Workspace is ready for fresh testing.');
+      const result = await apiRequest<ResetDatabaseResponse>('/api/backup/reset-clean', {
+        method: 'POST',
+        body: JSON.stringify({
+          keepOnlyAdminUsers: wipeKeepOnlyAdminUsers,
+          confirmationText: wipeConfirmText.trim(),
+        }),
+      });
+      setWipeModalOpen(false);
+      setWipeConfirmText('');
+
+      const mysqlSummary = result.mysqlEnabled
+        ? result.mysqlSynced
+          ? 'MySQL database wiped and synced.'
+          : `MySQL sync error: ${result.mysqlError || 'Unknown error'}`
+        : 'MySQL is currently inactive (JSON store wiped).';
+
+      const summaryText = `JSON database wiped. ${mysqlSummary} Preserved ${result.preservedUsersCount} user account(s); removed ${result.deletedUsersCount} non-Admin account(s).`;
+
+      if (result.mysqlEnabled && !result.mysqlSynced) {
+        await showWarningAlert('JSON Wiped With MySQL Warning', summaryText);
+      } else {
+        await showSuccessToast('Databases Cleared', summaryText);
+      }
+      setNotice(summaryText);
       await load();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to clear operational data.';
+      const msg = err instanceof Error ? err.message : 'Failed to clear database data.';
       setError(msg);
       await showErrorAlert('Reset Failed', msg);
+    } finally {
+      setWiping(false);
     }
   };
 
@@ -440,15 +502,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Admin Backup & Restore (Section 20) */}
       {isAdmin && (
         <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center gap-2">
-            <Database className="h-4 w-4 text-blue-800 dark:text-blue-400" />
-            <h3 className="font-display text-sm font-semibold">
-              Database Backup, JSON Seed Import &amp; MySQL Schema (Admin Only)
-            </h3>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Database className="h-4 w-4 text-blue-800 dark:text-blue-400" />
+              <h3 className="font-display text-sm font-semibold">
+                Database Backup, JSON &amp; MySQL Storage Control (Admin Only)
+              </h3>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-900 dark:bg-blue-950/60 dark:text-blue-200">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Admin-Only Access
+            </span>
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Export operational JSON snapshots, restore from backup, import representative sample seed records, or download the production MySQL DDL schema.
+            Export operational JSON snapshots, restore from backup, import representative sample seed records, download the MySQL DDL schema, or perform a full JSON + MySQL database wipe preserving only Admin account(s).
           </p>
+
+          {backupStatus && (
+            <div className="mt-3 grid gap-2 rounded-md border border-slate-200 bg-slate-50 p-3 text-xs sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-950/60">
+              <div>
+                <span className="block text-[11px] font-medium text-slate-500">JSON Database</span>
+                <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                  Active ({backupStatus.jsonStore})
+                </span>
+              </div>
+              <div>
+                <span className="block text-[11px] font-medium text-slate-500">MySQL Database</span>
+                {backupStatus.mysql.enabled ? (
+                  <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                    Connected ({backupStatus.mysql.host}:{backupStatus.mysql.port}/{backupStatus.mysql.database})
+                  </span>
+                ) : (
+                  <span className="font-mono font-semibold text-amber-700 dark:text-amber-400">
+                    Inactive (Local JSON Fallback)
+                  </span>
+                )}
+              </div>
+              <div>
+                <span className="block text-[11px] font-medium text-slate-500">User Accounts</span>
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {backupStatus.adminUsers} Admin · {backupStatus.nonAdminUsers} Staff/Other
+                </span>
+              </div>
+            </div>
+          )}
+
           <div className="mt-4 flex flex-wrap gap-3">
             <button
               type="button"
@@ -472,20 +570,128 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => void handleResetClean()}
-              className="flex items-center gap-1.5 rounded-md border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 hover:bg-red-100 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Clear All Operational Data
-            </button>
-            <button
-              type="button"
               onClick={() => void handleDownloadMysqlSchema()}
               className="flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:bg-slate-800"
             >
               <Download className="h-3.5 w-3.5" />
               Download MySQL DDL Schema
             </button>
+            <button
+              type="button"
+              onClick={openWipeModal}
+              className="flex items-center gap-1.5 rounded-md border border-red-300 bg-red-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-red-700 dark:border-red-800"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Wipe JSON &amp; MySQL Databases (Keep Admin Only)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Admin-Only Full Database Wipe Confirmation Modal */}
+      {isAdmin && wipeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-lg border border-red-200 bg-white p-6 shadow-xl dark:border-red-900 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                    Wipe JSON &amp; MySQL Databases
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Admin-only irreversible reset · Keeps Admin account(s) intact
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={wiping}
+                onClick={() => setWipeModalOpen(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmDatabaseWipe} className="mt-4 space-y-4">
+              <div className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
+                <p className="font-semibold">This action permanently deletes ALL records from:</p>
+                <ul className="mt-1.5 list-disc space-y-0.5 pl-4">
+                  <li>
+                    JSON Database (<span className="font-mono">{backupStatus?.jsonStore || 'data/wbcs-store.json'}</span>)
+                  </li>
+                  <li>
+                    MySQL Database (
+                    <span className="font-mono">
+                      {backupStatus?.mysql.enabled
+                        ? `${backupStatus.mysql.host}:${backupStatus.mysql.port}/${backupStatus.mysql.database}`
+                        : 'Not connected — JSON only'}
+                    </span>
+                    )
+                  </li>
+                </ul>
+                <p className="mt-2">
+                  Cleared modules: consumers, employees, meter readings, bills, adjustments, payments, installations, inventory items, disconnections, reconnections, penalties, ledger entries, complaints, accounting entries, tasks, notifications, and audit logs.
+                </p>
+                <p className="mt-2 font-semibold text-emerald-800 dark:text-emerald-300">
+                  Preserved: {backupStatus?.adminUsers ?? 1} Admin user account(s) and default system rules/rates.
+                </p>
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/60">
+                <input
+                  type="checkbox"
+                  checked={wipeKeepOnlyAdminUsers}
+                  onChange={(e) => setWipeKeepOnlyAdminUsers(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-red-600 focus:ring-red-600"
+                />
+                <span>
+                  <span className="block font-semibold text-slate-800 dark:text-slate-100">
+                    Delete all non-Admin user accounts (keep Admin users only)
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Also removes {backupStatus?.nonAdminUsers ?? 0} non-Admin staff account(s) from JSON &amp; MySQL and ends their active sessions.
+                  </span>
+                </span>
+              </label>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Type <span className="font-mono font-bold text-red-700 dark:text-red-400">DELETE ALL</span> to confirm
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={wipeConfirmText}
+                  onChange={(e) => setWipeConfirmText(e.target.value)}
+                  placeholder="DELETE ALL"
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs uppercase dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={wiping}
+                  onClick={() => setWipeModalOpen(false)}
+                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={wiping || wipeConfirmText.trim().toUpperCase() !== 'DELETE ALL'}
+                  className="flex items-center gap-1.5 rounded-md bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {wiping ? 'Wiping Databases...' : 'Confirm Full Database Wipe'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

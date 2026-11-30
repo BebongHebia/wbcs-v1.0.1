@@ -192,3 +192,16 @@ export function revokeUserSessions(userId: string): void {
   }
   if (removed) persistSessions();
 }
+
+export function revokeNonAdminSessions(): number {
+  ensureLoaded();
+  let removedCount = 0;
+  for (const [sid, session] of activeSessions.entries()) {
+    if (session.role !== 'Admin') {
+      activeSessions.delete(sid);
+      removedCount += 1;
+    }
+  }
+  if (removedCount > 0) persistSessions();
+  return removedCount;
+}
