@@ -3,7 +3,7 @@ import { Pencil, Plus, Power, PowerOff, Trash2, Wrench, X } from 'lucide-react';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { apiRequest } from '../lib/api.ts';
 import { confirmAction, showErrorAlert, showSuccessToast } from '../lib/swal.ts';
-import { formatPeso, hasActionPermission } from '../shared/permissions.ts';
+import { formatPeso, hasActionPermission, STANDARD_ZONES } from '../shared/permissions.ts';
 import type {
   ConsumerRecord,
   DisconnectionRecord,
@@ -51,7 +51,7 @@ export const InstallationsView: React.FC<InstallationsViewProps> = ({
     applicantName: '',
     contactNumber: '',
     installationAddress: '',
-    purokZone: 'Purok 1',
+    purokZone: STANDARD_ZONES[0] as string,
     consumerType: settings.consumerTypes[0] || 'Residential',
     requestedDate: new Date().toISOString().slice(0, 10),
     scheduledDate: '',
@@ -107,7 +107,7 @@ export const InstallationsView: React.FC<InstallationsViewProps> = ({
       applicantName: '',
       contactNumber: '',
       installationAddress: '',
-      purokZone: 'Purok 1',
+      purokZone: STANDARD_ZONES[0],
       consumerType: settings.consumerTypes[0] || 'Residential',
       requestedDate: new Date().toISOString().slice(0, 10),
       scheduledDate: '',
@@ -839,15 +839,23 @@ export const InstallationsView: React.FC<InstallationsViewProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Purok / Zone
+                  Zone
                 </label>
-                <input
-                  type="text"
+                <select
                   required
                   value={instForm.purokZone}
                   onChange={(e) => setInstForm({ ...instForm, purokZone: e.target.value })}
                   className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
-                />
+                >
+                  {(STANDARD_ZONES.includes(instForm.purokZone as (typeof STANDARD_ZONES)[number])
+                    ? STANDARD_ZONES
+                    : [instForm.purokZone, ...STANDARD_ZONES]
+                  ).map((z) => (
+                    <option key={z} value={z}>
+                      {z}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>

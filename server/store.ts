@@ -1701,13 +1701,13 @@ class StoreManager {
     return `TSK-${seq}`;
   }
 
-  nextAccountNumber(zoneName = 'Zone 1', consumerType = 'Residential'): string {
+  nextAccountNumber(zoneName = 'Zone 011', consumerType = 'Residential'): string {
     const seq = this.db.counters.accountSeq++;
     return formatAccountNumber(zoneName, consumerType, seq);
   }
 
   peekNextAccountRef(): string {
-    return String(this.db.counters.accountSeq).padStart(6, '0');
+    return String(this.db.counters.accountSeq).padStart(5, '0');
   }
 
   nextEmployeeCode(): string {

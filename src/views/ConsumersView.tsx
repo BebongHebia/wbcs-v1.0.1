@@ -8,6 +8,7 @@ import {
   getConsumerTypeCode,
   getZoneCode,
   hasActionPermission,
+  STANDARD_ZONES,
 } from '../shared/permissions.ts';
 import type {
   BillRecord,
@@ -43,19 +44,6 @@ interface ConsumersViewProps {
   refreshTrigger: number;
 }
 
-const STANDARD_ZONES = [
-  'Zone 1',
-  'Zone 2',
-  'Zone 3',
-  'Zone 4',
-  'Zone 5',
-  'Zone 6',
-  'Purok 1',
-  'Purok 2',
-  'Purok 3',
-  'Purok 4',
-];
-
 export const ConsumersView: React.FC<ConsumersViewProps> = ({
   user,
   settings,
@@ -64,7 +52,7 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
 }) => {
   const [consumers, setConsumers] = useState<EnrichedConsumer[]>([]);
   const [allZones, setAllZones] = useState<string[]>([]);
-  const [nextAccountRef, setNextAccountRef] = useState('000001');
+  const [nextAccountRef, setNextAccountRef] = useState('00001');
   const [loading, setLoading] = useState(true);
 
   // Filters
@@ -81,14 +69,14 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<ConsumerRecord | null>(null);
   const [formState, setFormState] = useState({
-    accountRefDigits: '000001',
+    accountRefDigits: '00001',
     manualAccountNumber: '',
     firstName: '',
     middleName: '',
     lastName: '',
     contactNumber: '',
     address: '',
-    purokZone: 'Zone 1',
+    purokZone: STANDARD_ZONES[0] as string,
     consumerType: settings.consumerTypes[0] || 'Residential',
     meterNumber: '',
     accountStatus: 'Active' as ConsumerAccountStatus,
@@ -142,12 +130,12 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
     ) {
       seqNum++;
     }
-    return String(seqNum).padStart(6, '0');
+    return String(seqNum).padStart(5, '0');
   };
 
   const openNewForm = () => {
     setEditing(null);
-    const initialZone = 'Zone 1';
+    const initialZone = STANDARD_ZONES[0];
     const initialType = settings.consumerTypes[0] || 'Residential';
     const refDigits = computeUniqueRefDigits(nextAccountRef, initialZone, initialType);
     setFormState({
@@ -203,7 +191,7 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
     if (isDuplicatePreview) {
       await showErrorAlert(
         'Duplicate Account Number',
-        `Account number ${generatedPreviewAccountNumber} is already assigned. Please enter a unique 6-digit reference number.`
+        `Account number ${generatedPreviewAccountNumber} is already assigned. Please enter a unique 5-digit reference number.`
       );
       return;
     }
@@ -356,7 +344,8 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const zoneOptions = Array.from(new Set([...STANDARD_ZONES, ...allZones])).sort();
+  const zoneOptions = [...STANDARD_ZONES];
+  const filterZoneOptions = Array.from(new Set([...STANDARD_ZONES, ...allZones]));
   const hasActiveFilters = Boolean(search || statusFilter || typeFilter || zoneFilter || includeArchived);
 
   return (
@@ -367,7 +356,7 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
             Consumer Accounts &amp; Meter Registry
           </h2>
           <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-            Auto-formatted XX-XX-XXXXXX accounts · Multi-criteria filtering · Safe archival preserving transaction history
+            Auto-formatted XXX-XX-XXXXX accounts · Multi-criteria filtering · Safe archival preserving transaction history
           </p>
         </div>
 
@@ -437,7 +426,7 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
           className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
         >
           <option value="">All Zones</option>
-          {allZones.map((z) => (
+          {filterZoneOptions.map((z) => (
             <option key={z} value={z}>
               {z}
             </option>
@@ -660,13 +649,13 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-blue-900 dark:text-blue-300">
-                    Real-Time Account Number Preview (XX-XX-XXXXXX)
+                    Real-Time Account Number Preview (XXX-XX-XXXXX)
                   </div>
                   <div className="mt-1 font-mono text-lg font-bold tracking-wide text-slate-900 dark:text-slate-100">
                     {generatedPreviewAccountNumber}
                   </div>
                   <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
-                    Zone {getZoneCode(formState.purokZone)} · Type {getConsumerTypeCode(formState.consumerType)} ({formState.consumerType}) · Ref {formState.accountRefDigits.padStart(6, '0')}
+                    Zone {getZoneCode(formState.purokZone)} · Type {getConsumerTypeCode(formState.consumerType)} ({formState.consumerType}) · Ref {formState.accountRefDigits.padStart(5, '0')}
                   </div>
                 </div>
                 {isDuplicatePreview && (
@@ -680,7 +669,7 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
                 <div className="mt-3 grid gap-3 sm:grid-cols-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Assigned Zone
+                      Zone
                     </label>
                     <select
                       value={formState.purokZone}
@@ -689,7 +678,7 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
                     >
                       {zoneOptions.map((z) => (
                         <option key={z} value={z}>
-                          {z} (Code {getZoneCode(z)})
+                          {z}
                         </option>
                       ))}
                     </select>
@@ -712,21 +701,21 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      6-Digit Reference Number
+                      5-Digit Reference Number
                     </label>
                     <div className="mt-1 flex gap-1.5">
                       <input
                         type="text"
                         required
-                        maxLength={6}
+                        maxLength={5}
                         value={formState.accountRefDigits}
                         onChange={(e) =>
                           setFormState({
                             ...formState,
-                            accountRefDigits: e.target.value.replace(/\D/g, '').slice(0, 6),
+                            accountRefDigits: e.target.value.replace(/\D/g, '').slice(0, 5),
                           })
                         }
-                        placeholder="000045"
+                        placeholder="00005"
                         className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                       />
                       <button
@@ -765,14 +754,17 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Assigned Zone
+                      Zone
                     </label>
                     <select
                       value={formState.purokZone}
                       onChange={(e) => setFormState({ ...formState, purokZone: e.target.value })}
                       className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
                     >
-                      {zoneOptions.map((z) => (
+                      {(zoneOptions.includes(formState.purokZone as (typeof STANDARD_ZONES)[number])
+                        ? zoneOptions
+                        : [formState.purokZone, ...zoneOptions]
+                      ).map((z) => (
                         <option key={z} value={z}>
                           {z}
                         </option>

@@ -231,15 +231,36 @@ export function getConsumerTypeCode(consumerType: string): string {
   return CONSUMER_TYPE_CODES[consumerType] || '19';
 }
 
+export const STANDARD_ZONES = [
+  'Zone 011',
+  'Zone 021',
+  'Zone 031',
+  'Zone 041',
+  'Zone 051',
+  'Zone 061',
+  'Zone 071',
+  'Zone 081',
+  'Zone 091',
+  'Zone 110',
+  'Zone 112',
+  'Zone 113',
+  'Zone 114',
+  'Zone 115',
+  'Zone 116',
+  'Zone 117',
+  'Zone 118',
+  'Zone 119',
+] as const;
+
 export function getZoneCode(zoneName: string): string {
   const match = zoneName.match(/\d+/);
-  if (!match) return '01';
-  return String(Math.min(99, Math.max(1, Number(match[0])))).padStart(2, '0');
+  if (!match) return '011';
+  return match[0].slice(-3).padStart(3, '0');
 }
 
 export function formatAccountNumber(zoneName: string, consumerType: string, refDigits: string | number): string {
   const zoneCode = getZoneCode(zoneName);
   const typeCode = getConsumerTypeCode(consumerType);
-  const cleanDigits = String(refDigits).replace(/\D/g, '').slice(-6).padStart(6, '0');
+  const cleanDigits = String(refDigits).replace(/\D/g, '').slice(-5).padStart(5, '0');
   return `${zoneCode}-${typeCode}-${cleanDigits}`;
 }
