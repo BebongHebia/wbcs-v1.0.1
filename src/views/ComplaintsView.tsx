@@ -1,8 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { MessageSquareWarning, Pencil, Plus, Trash2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { MessageSquareWarning, Pencil, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { confirmAction, showErrorAlert, showSuccessToast } from '../lib/swal.ts';
-import { hasActionPermission } from '../shared/permissions.ts';
+import { hasActionPermission, STANDARD_ZONES } from '../shared/permissions.ts';
 import type {
   ComplaintCategory,
   ComplaintRecord,
@@ -45,6 +45,11 @@ export const ComplaintsView: React.FC<ComplaintsViewProps> = ({ user, refreshTri
   const [status, setStatus] = useState<ComplaintStatus>('Pending');
   const [resolutionText, setResolutionText] = useState('');
 
+  // Modal Consumer Table Filters
+  const [modalConsumerSearch, setModalConsumerSearch] = useState('');
+  const [modalZoneFilter, setModalZoneFilter] = useState('');
+  const [zones, setZones] = useState<string[]>([...STANDARD_ZONES]);
+
   const canCreate = hasActionPermission(user, 'complaints', 'create');
   const canUpdate = hasActionPermission(user, 'complaints', 'update');
   const canDelete = hasActionPermission(user, 'complaints', 'delete');
@@ -53,29 +58,51 @@ export const ComplaintsView: React.FC<ComplaintsViewProps> = ({ user, refreshTri
     try {
       const [cmpRes, conRes] = await Promise.all([
         apiRequest<{ complaints: ComplaintRecord[] }>('/api/complaints'),
-        apiRequest<{ consumers: ConsumerRecord[] }>('/api/consumers'),
+        apiRequest<{ consumers: ConsumerRecord[]; zones?: string[] }>('/api/consumers'),
       ]);
       setComplaints(cmpRes.complaints);
       setConsumers(conRes.consumers);
+      setZones(Array.from(new Set([...STANDARD_ZONES, ...(conRes.zones || [])])));
       setSelectedIds((prev) =>
         prev.filter((id) => cmpRes.complaints.some((c) => c.id === id))
       );
-      if (!consumerId && conRes.consumers[0]) setConsumerId(conRes.consumers[0].id);
     } catch (err) {
       await showErrorAlert(
         'Load Error',
         err instanceof Error ? err.message : 'Unable to load complaints.'
       );
     }
-  }, [consumerId]);
+  }, []);
 
   useEffect(() => {
     void load();
   }, [load, refreshTrigger]);
 
+  const filteredModalConsumers = useMemo(() => {
+    const q = modalConsumerSearch.trim().toLowerCase();
+    return consumers.filter((c) => {
+      if (modalZoneFilter && c.purokZone !== modalZoneFilter) return false;
+      if (!q) return true;
+      const fullName = `${c.firstName} ${c.middleName || ''} ${c.lastName}`.toLowerCase();
+      return (
+        fullName.includes(q) ||
+        c.accountNumber.toLowerCase().includes(q) ||
+        c.meterNumber.toLowerCase().includes(q) ||
+        c.purokZone.toLowerCase().includes(q)
+      );
+    });
+  }, [consumers, modalConsumerSearch, modalZoneFilter]);
+
+  const selectedModalConsumer = useMemo(
+    () => consumers.find((c) => c.id === consumerId) || null,
+    [consumers, consumerId]
+  );
+
   const openAddComplaintModal = () => {
     setEditingComplaint(null);
-    setConsumerId(consumers[0]?.id || '');
+    setConsumerId('');
+    setModalConsumerSearch('');
+    setModalZoneFilter('');
     setCategory('Incorrect Water Bill');
     setDescription('');
     setAssignedPersonnelName('');
@@ -87,6 +114,8 @@ export const ComplaintsView: React.FC<ComplaintsViewProps> = ({ user, refreshTri
   const openEditComplaintModal = (c: ComplaintRecord) => {
     setEditingComplaint(c);
     setConsumerId(c.consumerId);
+    setModalConsumerSearch('');
+    setModalZoneFilter('');
     setCategory(c.category);
     setDescription(c.description);
     setAssignedPersonnelName(c.assignedPersonnelName || '');
@@ -97,6 +126,13 @@ export const ComplaintsView: React.FC<ComplaintsViewProps> = ({ user, refreshTri
 
   const handleSaveComplaint = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!consumerId) {
+      await showErrorAlert(
+        'Consumer Required',
+        'Please select a consumer from the table before saving the complaint.'
+      );
+      return;
+    }
     setSaving(true);
     try {
       if (editingComplaint) {
@@ -371,7 +407,7 @@ export const ComplaintsView: React.FC<ComplaintsViewProps> = ({ user, refreshTri
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
           <form
             onSubmit={handleSaveComplaint}
-            className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-lg border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+            className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-lg border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
           >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
               <div className="flex items-center gap-2">
@@ -392,22 +428,125 @@ export const ComplaintsView: React.FC<ComplaintsViewProps> = ({ user, refreshTri
             </div>
 
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Consumer Account
-                </label>
-                <select
-                  required
-                  value={consumerId}
-                  onChange={(e) => setConsumerId(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
-                >
-                  {consumers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.accountNumber} — {c.firstName} {c.lastName}
-                    </option>
-                  ))}
-                </select>
+              <div className="sm:col-span-2 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Select Consumer Account ({filteredModalConsumers.length})
+                  </label>
+                  {(modalConsumerSearch || modalZoneFilter) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalConsumerSearch('');
+                        setModalZoneFilter('');
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-800 hover:underline dark:text-blue-400"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Reset Filter
+                    </button>
+                  )}
+                </div>
+
+                {selectedModalConsumer && (
+                  <div className="rounded-md border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-950 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-100">
+                    Selected:{' '}
+                    <span className="font-mono font-semibold">{selectedModalConsumer.accountNumber}</span> —{' '}
+                    <span className="font-semibold">
+                      {selectedModalConsumer.firstName} {selectedModalConsumer.lastName}
+                    </span>{' '}
+                    ({selectedModalConsumer.purokZone} · {selectedModalConsumer.consumerType})
+                  </div>
+                )}
+
+                <div className="grid gap-2 sm:grid-cols-12">
+                  <div className="relative sm:col-span-7">
+                    <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      type="text"
+                      value={modalConsumerSearch}
+                      onChange={(e) => setModalConsumerSearch(e.target.value)}
+                      placeholder="Search name, account #, or meter #..."
+                      className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div className="sm:col-span-5">
+                    <select
+                      value={modalZoneFilter}
+                      onChange={(e) => setModalZoneFilter(e.target.value)}
+                      className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    >
+                      <option value="">All Zones ({zones.length})</option>
+                      {zones.map((z) => (
+                        <option key={z} value={z}>
+                          {z}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="max-h-48 overflow-x-auto overflow-y-auto rounded-md border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 z-10">
+                      <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                        <th className="px-3 py-2 font-semibold">Account #</th>
+                        <th className="px-3 py-2 font-semibold">Consumer Name</th>
+                        <th className="px-3 py-2 font-semibold">Zone</th>
+                        <th className="px-3 py-2 font-semibold">Type</th>
+                        <th className="px-3 py-2 text-right font-semibold">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredModalConsumers.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="px-3 py-5 text-center text-slate-500">
+                            No consumers match your search or zone filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredModalConsumers.map((c) => {
+                          const isSelected = c.id === consumerId;
+                          return (
+                            <tr
+                              key={c.id}
+                              onClick={() => setConsumerId(c.id)}
+                              className={`cursor-pointer ${
+                                isSelected ? '!bg-blue-50/90 dark:!bg-blue-950/50' : ''
+                              }`}
+                            >
+                              <td className="px-3 py-2 font-mono font-semibold text-blue-800 dark:text-blue-400">
+                                {c.accountNumber}
+                              </td>
+                              <td className="px-3 py-2 font-medium text-slate-900 dark:text-slate-100">
+                                {c.firstName} {c.middleName ? `${c.middleName} ` : ''}
+                                {c.lastName}
+                              </td>
+                              <td className="px-3 py-2">{c.purokZone}</td>
+                              <td className="px-3 py-2">{c.consumerType}</td>
+                              <td className="px-3 py-2 text-right">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setConsumerId(c.id);
+                                  }}
+                                  className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                                    isSelected
+                                      ? 'bg-blue-900 text-white'
+                                      : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                                  }`}
+                                >
+                                  {isSelected ? 'Selected' : 'Select'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
               <div>

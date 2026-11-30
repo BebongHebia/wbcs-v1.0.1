@@ -233,6 +233,20 @@ const SCHEMA_STATEMENTS: string[] = [
     created_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+  `CREATE TABLE IF NOT EXISTS wbcs_inventory_items (
+    id VARCHAR(64) PRIMARY KEY,
+    item_code VARCHAR(40) NOT NULL,
+    name VARCHAR(180) NOT NULL,
+    category VARCHAR(80) NOT NULL,
+    unit VARCHAR(40) NOT NULL,
+    unit_price_cents INT NOT NULL,
+    stock_qty INT NOT NULL,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    description TEXT NOT NULL,
+    created_at VARCHAR(40) NOT NULL,
+    updated_at VARCHAR(40) NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
   `CREATE TABLE IF NOT EXISTS wbcs_disconnections (
     id VARCHAR(64) PRIMARY KEY,
     consumer_id VARCHAR(64) NOT NULL,
@@ -784,6 +798,37 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
         i.notes,
         i.createdByName,
         i.createdAt,
+      ])
+    );
+
+    await replaceTableRows(
+      conn,
+      'wbcs_inventory_items',
+      [
+        'id',
+        'item_code',
+        'name',
+        'category',
+        'unit',
+        'unit_price_cents',
+        'stock_qty',
+        'is_active',
+        'description',
+        'created_at',
+        'updated_at',
+      ],
+      (db.inventoryItems || []).map((item) => [
+        item.id,
+        item.itemCode,
+        item.name,
+        item.category,
+        item.unit,
+        item.unitPriceCents,
+        item.stockQty,
+        item.isActive ? 1 : 0,
+        item.description,
+        item.createdAt,
+        item.updatedAt,
       ])
     );
 

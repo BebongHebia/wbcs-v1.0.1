@@ -13,6 +13,7 @@ import type {
   EmployeeRecord,
   EmployeeRoleConfig,
   InstallationRecord,
+  InventoryItem,
   MeterReadingRecord,
   NotificationItem,
   OperationalTask,
@@ -39,6 +40,7 @@ export interface WbcsDatabase {
   billAdjustments: BillAdjustmentRecord[];
   payments: PaymentRecord[];
   installations: InstallationRecord[];
+  inventoryItems: InventoryItem[];
   disconnections: DisconnectionRecord[];
   reconnections: ReconnectionRecord[];
   penalties: PenaltyRecord[];
@@ -57,6 +59,7 @@ export interface WbcsDatabase {
     taskSeq: number;
     accountSeq: number;
     employeeSeq: number;
+    inventorySeq: number;
   };
   adminClaimed: boolean;
 }
@@ -179,6 +182,74 @@ export function defaultWaterRates(): WaterRateConfig[] {
   ];
 }
 
+export function defaultWaterworksInventoryPresets(): Omit<InventoryItem, 'id' | 'itemCode' | 'createdAt' | 'updatedAt'>[] {
+  return [
+    {
+      name: 'Installation Service Fee',
+      category: 'Service',
+      unit: 'service',
+      unitPriceCents: 350000, // ₱3,500.00
+      stockQty: 999,
+      isActive: true,
+      description: 'Standard new water service connection & tapping labor',
+    },
+    {
+      name: 'HDPE Water Hose (1/2")',
+      category: 'Pipe & Hose',
+      unit: 'meter',
+      unitPriceCents: 2000, // ₱20.00 per meter
+      stockQty: 500,
+      isActive: true,
+      description: 'Flexible distribution hose billed per meter',
+    },
+    {
+      name: 'GI / PVC Elbow (1/2")',
+      category: 'Fittings & Valves',
+      unit: 'piece',
+      unitPriceCents: 3500, // ₱35.00
+      stockQty: 200,
+      isActive: true,
+      description: '90-degree pipe elbow fitting',
+    },
+    {
+      name: 'Tee Connector / Coupling (1/2")',
+      category: 'Fittings & Valves',
+      unit: 'piece',
+      unitPriceCents: 4500, // ₱45.00
+      stockQty: 150,
+      isActive: true,
+      description: 'Inline tee or straight connector',
+    },
+    {
+      name: 'Brass Gate Valve (1/2")',
+      category: 'Fittings & Valves',
+      unit: 'piece',
+      unitPriceCents: 28000, // ₱280.00
+      stockQty: 60,
+      isActive: true,
+      description: 'Main line shutoff gate valve',
+    },
+    {
+      name: 'Teflon Thread Seal Tape',
+      category: 'Tools & Hardware',
+      unit: 'piece',
+      unitPriceCents: 2500, // ₱25.00
+      stockQty: 300,
+      isActive: true,
+      description: 'PTFE thread sealing tape roll',
+    },
+    {
+      name: 'Saddle Clamp & Meter Tailpiece Set',
+      category: 'Meter & Accessories',
+      unit: 'set',
+      unitPriceCents: 18000, // ₱180.00
+      stockQty: 80,
+      isActive: true,
+      description: 'Mainline saddle clamp and meter coupling set',
+    },
+  ];
+}
+
 export function createEmptyOperationalData(): Omit<WbcsDatabase, 'users' | 'adminClaimed'> {
   return {
     employees: [],
@@ -190,6 +261,7 @@ export function createEmptyOperationalData(): Omit<WbcsDatabase, 'users' | 'admi
     billAdjustments: [],
     payments: [],
     installations: [],
+    inventoryItems: [],
     disconnections: [],
     reconnections: [],
     penalties: [],
@@ -208,6 +280,7 @@ export function createEmptyOperationalData(): Omit<WbcsDatabase, 'users' | 'admi
       taskSeq: 1,
       accountSeq: 1,
       employeeSeq: 1,
+      inventorySeq: 1,
     },
   };
 }
@@ -1381,6 +1454,7 @@ export function createSampleSeedData(): Omit<WbcsDatabase, 'users' | 'adminClaim
     billAdjustments,
     payments,
     installations,
+    inventoryItems: [],
     disconnections,
     reconnections,
     penalties,
@@ -1399,6 +1473,7 @@ export function createSampleSeedData(): Omit<WbcsDatabase, 'users' | 'adminClaim
       taskSeq: 105,
       accountSeq: 7,
       employeeSeq: 6,
+      inventorySeq: 1,
     },
   };
 }
@@ -1420,8 +1495,16 @@ class StoreManager {
       parsed.employees = [];
       mutated = true;
     }
+    if (!Array.isArray(parsed.inventoryItems)) {
+      parsed.inventoryItems = [];
+      mutated = true;
+    }
     if (parsed.counters && typeof parsed.counters.employeeSeq !== 'number') {
       parsed.counters.employeeSeq = parsed.employees.length + 1;
+      mutated = true;
+    }
+    if (parsed.counters && typeof parsed.counters.inventorySeq !== 'number') {
+      parsed.counters.inventorySeq = parsed.inventoryItems.length + 1;
       mutated = true;
     }
     for (const requiredType of ['Residential', 'Commercial', 'Industrial', 'Government', 'Institutional']) {
@@ -1713,6 +1796,11 @@ class StoreManager {
   nextEmployeeCode(): string {
     const seq = String(this.db.counters.employeeSeq++).padStart(3, '0');
     return `EMP-${seq}`;
+  }
+
+  nextInventoryCode(): string {
+    const seq = String(this.db.counters.inventorySeq++).padStart(3, '0');
+    return `INV-${seq}`;
   }
 
   getConsumerRunningBalance(consumerId: string): number {

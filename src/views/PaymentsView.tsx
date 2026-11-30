@@ -3,7 +3,7 @@ import { CreditCard, Printer, RotateCcw, Search, UserCheck, X } from 'lucide-rea
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { apiRequest } from '../lib/api.ts';
 import { showErrorAlert, showSuccessToast } from '../lib/swal.ts';
-import { formatPeso, hasActionPermission } from '../shared/permissions.ts';
+import { formatPeso, hasActionPermission, STANDARD_ZONES } from '../shared/permissions.ts';
 import type {
   BillRecord,
   ConsumerRecord,
@@ -32,8 +32,10 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
   const [bills, setBills] = useState<BillRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Consumer Search & Selection (Requirement #3: only selected consumer's billing details display)
+  // Consumer Search, Zone Filter & Selection Table
   const [consumerSearch, setConsumerSearch] = useState('');
+  const [zoneFilter, setZoneFilter] = useState('');
+  const [zones, setZones] = useState<string[]>([...STANDARD_ZONES]);
   const [selectedConsumerId, setSelectedConsumerId] = useState('');
   const [billViewFilter, setBillViewFilter] = useState<'all' | 'open'>('all');
   const [receiptSearch, setReceiptSearch] = useState('');
@@ -64,11 +66,12 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
     try {
       const [payRes, conRes, billRes] = await Promise.all([
         apiRequest<{ payments: PaymentRecord[] }>('/api/payments'),
-        apiRequest<{ consumers: EnrichedConsumer[] }>('/api/consumers'),
+        apiRequest<{ consumers: EnrichedConsumer[]; zones: string[] }>('/api/consumers'),
         apiRequest<{ bills: BillRecord[] }>('/api/bills'),
       ]);
       setPayments(payRes.payments);
       setConsumers(conRes.consumers);
+      setZones(Array.from(new Set([...STANDARD_ZONES, ...(conRes.zones || [])])));
       setBills(billRes.bills);
     } catch (err) {
       await showErrorAlert(
@@ -86,16 +89,18 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
 
   const filteredConsumers = useMemo(() => {
     const q = consumerSearch.trim().toLowerCase();
-    if (!q) return consumers;
     return consumers.filter((c) => {
+      if (zoneFilter && c.purokZone !== zoneFilter) return false;
+      if (!q) return true;
       const fullName = `${c.firstName} ${c.middleName || ''} ${c.lastName}`.toLowerCase();
       return (
         fullName.includes(q) ||
         c.accountNumber.toLowerCase().includes(q) ||
-        c.meterNumber.toLowerCase().includes(q)
+        c.meterNumber.toLowerCase().includes(q) ||
+        c.purokZone.toLowerCase().includes(q)
       );
     });
-  }, [consumers, consumerSearch]);
+  }, [consumers, consumerSearch, zoneFilter]);
 
   const selectedConsumer = useMemo(
     () => consumers.find((c) => c.id === selectedConsumerId) || null,
@@ -238,58 +243,141 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
         )}
       </div>
 
-      {/* Consumer Selector Card */}
-      <section className="no-print rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        <div className="grid gap-3 md:grid-cols-12 md:items-end">
-          <div className="md:col-span-5">
-            <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Search Consumer
-            </label>
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-400" />
-              <input
-                type="text"
-                value={consumerSearch}
-                onChange={(e) => setConsumerSearch(e.target.value)}
-                placeholder="Search by consumer name, account #, or meter #..."
-                className="w-full rounded-md border border-slate-300 bg-white py-2 pr-3 pl-8 text-xs dark:border-slate-700 dark:bg-slate-950"
-              />
+      {/* Consumer Selection Table with Search & Zone Filtration */}
+      <section className="no-print overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div className="border-b border-slate-200 p-4 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Select Consumer Account ({filteredConsumers.length})
+            </h3>
+            {(selectedConsumerId || consumerSearch || zoneFilter) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedConsumerId('');
+                  setConsumerSearch('');
+                  setZoneFilter('');
+                  setReceiptSearch('');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Reset / Clear Selection
+              </button>
+            )}
+          </div>
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-12">
+            <div className="sm:col-span-7">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={consumerSearch}
+                  onChange={(e) => setConsumerSearch(e.target.value)}
+                  placeholder="Search consumer name, account #, or meter #..."
+                  className="w-full rounded-md border border-slate-300 bg-white py-2 pr-3 pl-8 text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+            </div>
+
+            <div className="sm:col-span-5">
+              <select
+                value={zoneFilter}
+                onChange={(e) => setZoneFilter(e.target.value)}
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="">All Zones ({zones.length})</option>
+                {zones.map((z) => (
+                  <option key={z} value={z}>
+                    {z}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
+        </div>
 
-          <div className="md:col-span-5">
-            <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Consumer Account ({filteredConsumers.length})
-            </label>
-            <select
-              value={selectedConsumerId}
-              onChange={(e) => setSelectedConsumerId(e.target.value)}
-              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
-            >
-              <option value="">Select a consumer account...</option>
-              {filteredConsumers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.accountNumber} — {c.firstName} {c.lastName} (Balance: {formatPeso(c.totalPayableCents)})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-2">
-            <button
-              type="button"
-              disabled={!selectedConsumerId && !consumerSearch}
-              onClick={() => {
-                setSelectedConsumerId('');
-                setConsumerSearch('');
-                setReceiptSearch('');
-              }}
-              className="flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Clear
-            </button>
-          </div>
+        <div className="max-h-60 overflow-x-auto overflow-y-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="sticky top-0 z-10">
+              <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                <th className="px-4 py-2.5 font-semibold">Account #</th>
+                <th className="px-4 py-2.5 font-semibold">Consumer Name</th>
+                <th className="px-4 py-2.5 font-semibold">Zone</th>
+                <th className="px-4 py-2.5 font-semibold">Type</th>
+                <th className="px-4 py-2.5 font-semibold">Meter #</th>
+                <th className="px-4 py-2.5 text-right font-semibold">Total Payable</th>
+                <th className="px-4 py-2.5 text-right font-semibold">Select</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {loading && consumers.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
+                    Loading consumers...
+                  </td>
+                </tr>
+              ) : filteredConsumers.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
+                    No consumer accounts match your search or zone filter.
+                  </td>
+                </tr>
+              ) : (
+                filteredConsumers.map((c) => {
+                  const isSelected = c.id === selectedConsumerId;
+                  return (
+                    <tr
+                      key={c.id}
+                      onClick={() => setSelectedConsumerId(c.id)}
+                      className={`cursor-pointer ${
+                        isSelected ? '!bg-blue-50/90 dark:!bg-blue-950/50' : ''
+                      }`}
+                    >
+                      <td className="px-4 py-2 font-mono font-semibold text-blue-800 dark:text-blue-400">
+                        {c.accountNumber}
+                      </td>
+                      <td className="px-4 py-2 font-medium text-slate-900 dark:text-slate-100">
+                        {c.firstName} {c.middleName ? `${c.middleName} ` : ''}
+                        {c.lastName}
+                      </td>
+                      <td className="px-4 py-2">{c.purokZone}</td>
+                      <td className="px-4 py-2">{c.consumerType}</td>
+                      <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400">
+                        {c.meterNumber}
+                      </td>
+                      <td
+                        className={`px-4 py-2 text-right font-mono font-semibold tabular-nums ${
+                          c.totalPayableCents > 0
+                            ? 'text-red-700 dark:text-red-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {formatPeso(c.totalPayableCents)}
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedConsumerId(c.id);
+                          }}
+                          className={`rounded px-2.5 py-1 text-[11px] font-medium ${
+                            isSelected
+                              ? 'bg-blue-900 text-white'
+                              : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                          }`}
+                        >
+                          {isSelected ? 'Selected' : 'Select'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
       </section>
 

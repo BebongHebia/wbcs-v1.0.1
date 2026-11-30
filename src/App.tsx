@@ -26,6 +26,7 @@ import { ConsumersView } from './views/ConsumersView.tsx';
 import { DashboardView } from './views/DashboardView.tsx';
 import { EmployeesView } from './views/EmployeesView.tsx';
 import { InstallationsView } from './views/InstallationsView.tsx';
+import { InventoryView } from './views/InventoryView.tsx';
 import { LedgerView } from './views/LedgerView.tsx';
 import { PaymentsView } from './views/PaymentsView.tsx';
 import { ReadingView } from './views/ReadingView.tsx';
@@ -268,6 +269,8 @@ export default function App() {
         return <PaymentsView user={user} settings={settings} refreshTrigger={refreshTrigger} />;
       case 'installations':
         return <InstallationsView user={user} settings={settings} refreshTrigger={refreshTrigger} />;
+      case 'inventory':
+        return <InventoryView user={user} refreshTrigger={refreshTrigger} />;
       case 'ledger':
         return (
           <LedgerView

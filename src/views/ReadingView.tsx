@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { showErrorAlert, showSuccessToast } from '../lib/swal.ts';
-import { formatPeso, hasActionPermission, toCents } from '../shared/permissions.ts';
+import { formatBillingPeriodMonth, formatPeso, hasActionPermission, toCents } from '../shared/permissions.ts';
 import type {
   BillRecord,
   ConsumerRecord,
@@ -490,6 +490,11 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
 
                 {consumerOpenBills.length > 0 && (
                   <div className="overflow-hidden rounded-md border border-slate-200 dark:border-slate-800">
+                    <div className="border-b border-slate-200 bg-slate-50/90 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/70">
+                      <h4 className="font-display text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        List of Bills (Unpaid Prior Bills — {consumerOpenBills.length})
+                      </h4>
+                    </div>
                     <table className="w-full text-left text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
@@ -504,7 +509,7 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
                         {consumerOpenBills.map((b) => (
                           <tr key={b.id}>
                             <td className="px-3 py-2 font-mono font-medium">{b.billNumber}</td>
-                            <td className="px-3 py-2 font-mono">{b.billingPeriod}</td>
+                            <td className="px-3 py-2 font-medium">{formatBillingPeriodMonth(b.billingPeriod)}</td>
                             <td className="px-3 py-2 font-mono">{b.dueDate}</td>
                             <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-red-700 dark:text-red-400">
                               {formatPeso(b.remainingBalanceCents)}

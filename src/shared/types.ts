@@ -15,6 +15,7 @@ export type ModuleId =
   | 'bills'
   | 'payments'
   | 'installations'
+  | 'inventory'
   | 'ledger'
   | 'complaints'
   | 'reports'
@@ -253,6 +254,30 @@ export type InstallationStatus =
   | 'Completed'
   | 'Cancelled';
 
+export interface InventoryItem {
+  id: string;
+  itemCode: string;
+  name: string;
+  category: string;
+  unit: string;
+  unitPriceCents: number;
+  stockQty: number;
+  isActive: boolean;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InstallationLineItem {
+  itemId: string;
+  itemCode: string;
+  name: string;
+  unit: string;
+  unitPriceCents: number;
+  quantity: number;
+  totalCents: number;
+}
+
 export interface InstallationRecord {
   id: string;
   referenceNumber: string;
@@ -268,6 +293,7 @@ export interface InstallationRecord {
   installationFeeCents: number;
   additionalChargesCents: number;
   amountPaidCents: number;
+  lineItems?: InstallationLineItem[];
   status: InstallationStatus;
   meterNumberAssigned?: string;
   notes: string;

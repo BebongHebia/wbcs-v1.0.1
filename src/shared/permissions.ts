@@ -20,6 +20,7 @@ export const ROLE_ACCESS_MATRIX: Record<UserRole, Record<ModuleId, AccessLevel>>
     bills: 'Full',
     payments: 'Full',
     installations: 'Full',
+    inventory: 'Full',
     ledger: 'Full',
     reports: 'Full',
     accounting: 'Full',
@@ -37,6 +38,7 @@ export const ROLE_ACCESS_MATRIX: Record<UserRole, Record<ModuleId, AccessLevel>>
     bills: 'Full',
     payments: 'Full',
     installations: 'Full',
+    inventory: 'Full',
     ledger: 'Full',
     reports: 'Full',
     accounting: 'Full',
@@ -54,6 +56,7 @@ export const ROLE_ACCESS_MATRIX: Record<UserRole, Record<ModuleId, AccessLevel>>
     bills: 'View',
     payments: 'Full',
     installations: 'View',
+    inventory: 'View',
     ledger: 'View',
     reports: 'Limited',
     accounting: 'No',
@@ -71,6 +74,7 @@ export const ROLE_ACCESS_MATRIX: Record<UserRole, Record<ModuleId, AccessLevel>>
     bills: 'View',
     payments: 'View',
     installations: 'View',
+    inventory: 'View',
     ledger: 'View',
     reports: 'Full',
     accounting: 'Full',
@@ -88,6 +92,7 @@ export const ROLE_ACCESS_MATRIX: Record<UserRole, Record<ModuleId, AccessLevel>>
     bills: 'Full',
     payments: 'No',
     installations: 'No',
+    inventory: 'No',
     ledger: 'No',
     reports: 'Limited',
     accounting: 'No',
@@ -105,6 +110,7 @@ export const ROLE_ACCESS_MATRIX: Record<UserRole, Record<ModuleId, AccessLevel>>
     bills: 'View',
     payments: 'View',
     installations: 'Limited',
+    inventory: 'Limited',
     ledger: 'Full',
     reports: 'No',
     accounting: 'No',
@@ -174,6 +180,11 @@ export function hasActionPermission(
     case 'installations':
       if (level === 'Full') return true;
       if (user.role === 'Office Clerk') return action === 'create' || action === 'update';
+      return false;
+
+    case 'inventory':
+      if (level === 'Full') return true;
+      if (level === 'Limited') return action === 'create' || action === 'update';
       return false;
 
     case 'ledger':
@@ -263,4 +274,15 @@ export function formatAccountNumber(zoneName: string, consumerType: string, refD
   const typeCode = getConsumerTypeCode(consumerType);
   const cleanDigits = String(refDigits).replace(/\D/g, '').slice(-5).padStart(5, '0');
   return `${zoneCode}-${typeCode}-${cleanDigits}`;
+}
+
+export function formatBillingPeriodMonth(period: string): string {
+  const trimmed = (period || '').trim();
+  const match = trimmed.match(/^(\d{4})-(\d{2})$/);
+  if (!match) return trimmed;
+  const year = Number(match[1]);
+  const monthIdx = Number(match[2]) - 1;
+  if (monthIdx < 0 || monthIdx > 11) return trimmed;
+  const dt = new Date(Date.UTC(year, monthIdx, 1));
+  return dt.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 }

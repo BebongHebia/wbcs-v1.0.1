@@ -20,7 +20,12 @@ import {
   verifyPassword,
   verifySessionToken,
 } from './server/security.ts';
-import { createSampleSeedData, store, type WbcsDatabase } from './server/store.ts';
+import {
+  createSampleSeedData,
+  defaultWaterworksInventoryPresets,
+  store,
+  type WbcsDatabase,
+} from './server/store.ts';
 import { formatAccountNumber, formatPeso, hasActionPermission, toCents } from './src/shared/permissions.ts';
 import type {
   BillAdjustmentRecord,
@@ -29,7 +34,9 @@ import type {
   ConsumerRecord,
   EmployeeRecord,
   EmployeeRoleConfig,
+  InstallationLineItem,
   InstallationRecord,
+  InventoryItem,
   MeterReadingRecord,
   ModuleId,
   OperationalTask,
@@ -2256,8 +2263,64 @@ async function startServer() {
     });
   });
 
+  const resolveInstallationLineItems = (
+    rawItems?: Array<{ itemId?: string; quantity?: number }>
+  ): {
+    lineItems: InstallationLineItem[];
+    serviceFeeCents: number;
+    materialChargesCents: number;
+    error?: string;
+  } => {
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+      return { lineItems: [], serviceFeeCents: 0, materialChargesCents: 0 };
+    }
+    const lineItems: InstallationLineItem[] = [];
+    let serviceFeeCents = 0;
+    let materialChargesCents = 0;
+
+    for (const raw of rawItems) {
+      const itemId = String(raw.itemId || '').trim();
+      const qty = Number(raw.quantity ?? 0);
+      if (!itemId || !Number.isFinite(qty) || qty <= 0) {
+        return {
+          lineItems: [],
+          serviceFeeCents: 0,
+          materialChargesCents: 0,
+          error: 'Each selected inventory item must have a valid positive quantity.',
+        };
+      }
+      const catalogItem = store.db.inventoryItems.find((x) => x.id === itemId);
+      if (!catalogItem) {
+        return {
+          lineItems: [],
+          serviceFeeCents: 0,
+          materialChargesCents: 0,
+          error: `Inventory item "${itemId}" was not found.`,
+        };
+      }
+      const cleanQty = Math.round(qty * 100) / 100;
+      const totalCents = Math.round(catalogItem.unitPriceCents * cleanQty);
+      lineItems.push({
+        itemId: catalogItem.id,
+        itemCode: catalogItem.itemCode,
+        name: catalogItem.name,
+        unit: catalogItem.unit,
+        unitPriceCents: catalogItem.unitPriceCents,
+        quantity: cleanQty,
+        totalCents,
+      });
+      if (catalogItem.category === 'Service' || catalogItem.unit === 'service') {
+        serviceFeeCents += totalCents;
+      } else {
+        materialChargesCents += totalCents;
+      }
+    }
+    return { lineItems, serviceFeeCents, materialChargesCents };
+  };
+
   app.post('/api/installations', requireAuth, requirePermission('installations', 'create'), (req: AuthenticatedRequest, res) => {
     const {
+      consumerId,
       applicantName,
       contactNumber = '',
       installationAddress,
@@ -2266,8 +2329,10 @@ async function startServer() {
       requestedDate,
       installationFeePesos,
       additionalChargesPesos = 0,
+      lineItems: rawLineItems,
       notes = '',
     } = req.body as {
+      consumerId?: string;
       applicantName?: string;
       contactNumber?: string;
       installationAddress?: string;
@@ -2276,56 +2341,99 @@ async function startServer() {
       requestedDate?: string;
       installationFeePesos?: number;
       additionalChargesPesos?: number;
+      lineItems?: Array<{ itemId?: string; quantity?: number }>;
       notes?: string;
     };
 
-    if (!applicantName || !installationAddress || !purokZone) {
-      res.status(400).json({ error: 'Applicant name, installation address, and Purok/Zone are required.' });
+    let consumer: ConsumerRecord | undefined;
+    let resolvedApplicant = (applicantName || '').trim();
+    let resolvedContact = contactNumber.trim();
+    let resolvedAddress = (installationAddress || '').trim();
+    let resolvedZone = (purokZone || '').trim();
+    let resolvedType = consumerType;
+
+    if (consumerId) {
+      consumer = store.db.consumers.find((c) => c.id === consumerId);
+      if (!consumer) {
+        res.status(404).json({ error: 'Selected consumer account was not found.' });
+        return;
+      }
+      const fullName = `${consumer.firstName} ${consumer.middleName ? `${consumer.middleName} ` : ''}${consumer.lastName}`.trim();
+      resolvedApplicant = resolvedApplicant || fullName;
+      resolvedContact = resolvedContact || consumer.contactNumber || '';
+      resolvedAddress = resolvedAddress || consumer.address;
+      resolvedZone = resolvedZone || consumer.purokZone;
+      resolvedType = consumer.consumerType || resolvedType;
+    }
+
+    if (!resolvedApplicant || !resolvedAddress || !resolvedZone) {
+      res.status(400).json({ error: 'Select a consumer or provide applicant name, installation address, and Zone.' });
+      return;
+    }
+
+    const resolvedItems = resolveInstallationLineItems(rawLineItems);
+    if (resolvedItems.error) {
+      res.status(400).json({ error: resolvedItems.error });
       return;
     }
 
     const ref = store.nextInstallRef();
-    const feeCents =
-      installationFeePesos !== undefined
-        ? toCents(installationFeePesos)
-        : store.db.settings.standardInstallationFeeCents;
-    const addCents = toCents(additionalChargesPesos || 0);
+    const hasLineItems = resolvedItems.lineItems.length > 0;
+    const feeCents = hasLineItems
+      ? resolvedItems.serviceFeeCents
+      : installationFeePesos !== undefined
+      ? toCents(installationFeePesos)
+      : store.db.settings.standardInstallationFeeCents;
+    const addCents = hasLineItems
+      ? resolvedItems.materialChargesCents
+      : toCents(additionalChargesPesos || 0);
 
-    // Create consumer in Pending Installation state so installation payments & ledger stay linked
-    const nameParts = applicantName.trim().split(/\s+/);
-    const firstName = nameParts[0] || applicantName.trim();
-    const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : 'Applicant';
-    const consumer: ConsumerRecord = {
-      id: `con-${crypto.randomUUID().slice(0, 8)}`,
-      accountNumber: store.nextAccountNumber(),
-      firstName,
-      lastName,
-      contactNumber: contactNumber.trim(),
-      address: installationAddress.trim(),
-      purokZone: purokZone.trim(),
-      consumerType,
-      meterNumber: `MTR-PEND-${ref.slice(-3)}`,
-      installationDate: '',
-      accountStatus: 'Pending Installation',
-      dateRegistered: new Date().toISOString().slice(0, 10),
-      creditBalanceCents: 0,
-      isArchived: false,
-    };
-    store.db.consumers.push(consumer);
+    // Deduct physical stock for selected materials
+    for (const line of resolvedItems.lineItems) {
+      const cat = store.db.inventoryItems.find((x) => x.id === line.itemId);
+      if (cat && cat.unit !== 'service' && cat.category !== 'Service') {
+        cat.stockQty = Math.max(0, Math.round((cat.stockQty - line.quantity) * 100) / 100);
+        cat.updatedAt = new Date().toISOString();
+      }
+    }
+
+    if (!consumer) {
+      const nameParts = resolvedApplicant.split(/\s+/);
+      const firstName = nameParts[0] || resolvedApplicant;
+      const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : 'Applicant';
+      consumer = {
+        id: `con-${crypto.randomUUID().slice(0, 8)}`,
+        accountNumber: store.nextAccountNumber(resolvedZone, resolvedType),
+        firstName,
+        lastName,
+        contactNumber: resolvedContact,
+        address: resolvedAddress,
+        purokZone: resolvedZone,
+        consumerType: resolvedType,
+        meterNumber: `MTR-PEND-${ref.slice(-3)}`,
+        installationDate: '',
+        accountStatus: 'Pending Installation',
+        dateRegistered: new Date().toISOString().slice(0, 10),
+        creditBalanceCents: 0,
+        isArchived: false,
+      };
+      store.db.consumers.push(consumer);
+    }
 
     const inst: InstallationRecord = {
       id: `inst-${crypto.randomUUID().slice(0, 8)}`,
       referenceNumber: ref,
       consumerId: consumer.id,
-      applicantName: applicantName.trim(),
-      contactNumber: contactNumber.trim(),
-      installationAddress: installationAddress.trim(),
-      purokZone: purokZone.trim(),
-      consumerType,
+      applicantName: resolvedApplicant,
+      contactNumber: resolvedContact,
+      installationAddress: resolvedAddress,
+      purokZone: resolvedZone,
+      consumerType: resolvedType,
       requestedDate: requestedDate || new Date().toISOString().slice(0, 10),
       installationFeeCents: feeCents,
       additionalChargesCents: addCents,
       amountPaidCents: 0,
+      lineItems: resolvedItems.lineItems,
       status: 'Pending',
       notes: notes.trim(),
       createdByName: req.authUser!.fullName,
@@ -2344,14 +2452,14 @@ async function startServer() {
     });
 
     createAutomatedTask({
-      title: `Process Water Installation ${ref} — ${applicantName.trim()}`,
-      description: `Installation request in ${purokZone}. Total installation fee ${formatPeso(feeCents + addCents)}. Approve, schedule field crew, and assign meter upon completion.`,
+      title: `Process Water Installation ${ref} — ${resolvedApplicant}`,
+      description: `Installation request in ${resolvedZone}. Total installation fee ${formatPeso(feeCents + addCents)}. Approve, schedule field crew, and assign meter upon completion.`,
       sourceType: 'installation',
       linkedModule: 'installations',
       linkedRecordId: inst.id,
       linkedReference: ref,
       consumerId: consumer.id,
-      consumerName: applicantName.trim(),
+      consumerName: resolvedApplicant,
       assignedRole: 'Office Clerk',
       priority: 'Normal',
       dueDate: inst.requestedDate,
@@ -2363,7 +2471,7 @@ async function startServer() {
       userRole: req.authUser!.role,
       action: 'Created Installation Request',
       module: 'Installations',
-      affectedRecord: `${ref} (${applicantName.trim()})`,
+      affectedRecord: `${ref} (${resolvedApplicant})`,
       newValue: formatPeso(feeCents + addCents),
     });
 
@@ -2380,6 +2488,7 @@ async function startServer() {
     }
 
     const {
+      consumerId,
       applicantName,
       contactNumber,
       installationAddress,
@@ -2388,11 +2497,13 @@ async function startServer() {
       requestedDate,
       installationFeePesos,
       additionalChargesPesos,
+      lineItems: rawLineItems,
       status,
       scheduledDate,
       meterNumberAssigned,
       notes,
     } = req.body as {
+      consumerId?: string;
       applicantName?: string;
       contactNumber?: string;
       installationAddress?: string;
@@ -2401,6 +2512,7 @@ async function startServer() {
       requestedDate?: string;
       installationFeePesos?: number;
       additionalChargesPesos?: number;
+      lineItems?: Array<{ itemId?: string; quantity?: number }>;
       status?: InstallationRecord['status'];
       scheduledDate?: string;
       meterNumberAssigned?: string;
@@ -2408,18 +2520,69 @@ async function startServer() {
     };
 
     const prevSummary = `${inst.applicantName} (${inst.status})`;
-    if (applicantName?.trim()) inst.applicantName = applicantName.trim();
-    if (typeof contactNumber === 'string') inst.contactNumber = contactNumber.trim();
-    if (installationAddress?.trim()) inst.installationAddress = installationAddress.trim();
-    if (purokZone?.trim()) inst.purokZone = purokZone.trim();
-    if (consumerType?.trim()) inst.consumerType = consumerType.trim();
+    if (consumerId && consumerId !== inst.consumerId) {
+      const nextConsumer = store.db.consumers.find((c) => c.id === consumerId);
+      if (!nextConsumer) {
+        res.status(404).json({ error: 'Selected consumer account was not found.' });
+        return;
+      }
+      inst.consumerId = nextConsumer.id;
+      const fullName = `${nextConsumer.firstName} ${nextConsumer.middleName ? `${nextConsumer.middleName} ` : ''}${nextConsumer.lastName}`.trim();
+      inst.applicantName = (applicantName || fullName).trim();
+      inst.contactNumber = typeof contactNumber === 'string' ? contactNumber.trim() : nextConsumer.contactNumber;
+      inst.installationAddress = (installationAddress || nextConsumer.address).trim();
+      inst.purokZone = (purokZone || nextConsumer.purokZone).trim();
+      inst.consumerType = (consumerType || nextConsumer.consumerType).trim();
+    } else {
+      if (applicantName?.trim()) inst.applicantName = applicantName.trim();
+      if (typeof contactNumber === 'string') inst.contactNumber = contactNumber.trim();
+      if (installationAddress?.trim()) inst.installationAddress = installationAddress.trim();
+      if (purokZone?.trim()) inst.purokZone = purokZone.trim();
+      if (consumerType?.trim()) inst.consumerType = consumerType.trim();
+    }
     if (requestedDate?.trim()) inst.requestedDate = requestedDate.trim();
-    if (installationFeePesos !== undefined && !Number.isNaN(Number(installationFeePesos))) {
-      inst.installationFeeCents = Math.max(0, toCents(Number(installationFeePesos)));
+
+    if (Array.isArray(rawLineItems)) {
+      const resolvedItems = resolveInstallationLineItems(rawLineItems);
+      if (resolvedItems.error) {
+        res.status(400).json({ error: resolvedItems.error });
+        return;
+      }
+      // Restore previous quantities then deduct updated quantities
+      for (const oldLine of inst.lineItems || []) {
+        const cat = store.db.inventoryItems.find((x) => x.id === oldLine.itemId);
+        if (cat && cat.unit !== 'service' && cat.category !== 'Service') {
+          cat.stockQty = Math.round((cat.stockQty + oldLine.quantity) * 100) / 100;
+        }
+      }
+      for (const newLine of resolvedItems.lineItems) {
+        const cat = store.db.inventoryItems.find((x) => x.id === newLine.itemId);
+        if (cat && cat.unit !== 'service' && cat.category !== 'Service') {
+          cat.stockQty = Math.max(0, Math.round((cat.stockQty - newLine.quantity) * 100) / 100);
+          cat.updatedAt = new Date().toISOString();
+        }
+      }
+      inst.lineItems = resolvedItems.lineItems;
+      if (resolvedItems.lineItems.length > 0) {
+        inst.installationFeeCents = resolvedItems.serviceFeeCents;
+        inst.additionalChargesCents = resolvedItems.materialChargesCents;
+      } else {
+        if (installationFeePesos !== undefined && !Number.isNaN(Number(installationFeePesos))) {
+          inst.installationFeeCents = Math.max(0, toCents(Number(installationFeePesos)));
+        }
+        if (additionalChargesPesos !== undefined && !Number.isNaN(Number(additionalChargesPesos))) {
+          inst.additionalChargesCents = Math.max(0, toCents(Number(additionalChargesPesos)));
+        }
+      }
+    } else {
+      if (installationFeePesos !== undefined && !Number.isNaN(Number(installationFeePesos))) {
+        inst.installationFeeCents = Math.max(0, toCents(Number(installationFeePesos)));
+      }
+      if (additionalChargesPesos !== undefined && !Number.isNaN(Number(additionalChargesPesos))) {
+        inst.additionalChargesCents = Math.max(0, toCents(Number(additionalChargesPesos)));
+      }
     }
-    if (additionalChargesPesos !== undefined && !Number.isNaN(Number(additionalChargesPesos))) {
-      inst.additionalChargesCents = Math.max(0, toCents(Number(additionalChargesPesos)));
-    }
+
     if (status) inst.status = status;
     if (typeof scheduledDate === 'string') inst.scheduledDate = scheduledDate.trim() || undefined;
     if (typeof meterNumberAssigned === 'string') inst.meterNumberAssigned = meterNumberAssigned.trim() || undefined;
@@ -2428,21 +2591,30 @@ async function startServer() {
     if (inst.consumerId) {
       const consumer = store.db.consumers.find((c) => c.id === inst.consumerId);
       if (consumer) {
-        if (applicantName?.trim()) {
-          const parts = applicantName.trim().split(/\s+/);
-          consumer.firstName = parts[0] || applicantName.trim();
-          consumer.lastName = parts.length > 1 ? parts.slice(1).join(' ') : consumer.lastName;
+        if (consumer.accountStatus === 'Pending Installation') {
+          if (applicantName?.trim()) {
+            const parts = applicantName.trim().split(/\s+/);
+            consumer.firstName = parts[0] || applicantName.trim();
+            consumer.lastName = parts.length > 1 ? parts.slice(1).join(' ') : consumer.lastName;
+          }
+          if (typeof contactNumber === 'string') consumer.contactNumber = contactNumber.trim();
+          if (installationAddress?.trim()) consumer.address = installationAddress.trim();
+          if (purokZone?.trim()) consumer.purokZone = purokZone.trim();
+          if (consumerType?.trim()) consumer.consumerType = consumerType.trim();
         }
-        if (typeof contactNumber === 'string') consumer.contactNumber = contactNumber.trim();
-        if (installationAddress?.trim()) consumer.address = installationAddress.trim();
-        if (purokZone?.trim()) consumer.purokZone = purokZone.trim();
-        if (consumerType?.trim()) consumer.consumerType = consumerType.trim();
 
         if (inst.status === 'Completed') {
           inst.completedDate = inst.completedDate || new Date().toISOString().slice(0, 10);
-          consumer.accountStatus = 'Active';
-          consumer.installationDate = inst.completedDate;
-          if (inst.meterNumberAssigned) consumer.meterNumber = inst.meterNumberAssigned;
+          if (consumer.accountStatus === 'Pending Installation') {
+            consumer.accountStatus = 'Active';
+            consumer.installationDate = inst.completedDate;
+          }
+          if (
+            inst.meterNumberAssigned &&
+            (!consumer.meterNumber || consumer.meterNumber.startsWith('MTR-PEND'))
+          ) {
+            consumer.meterNumber = inst.meterNumberAssigned;
+          }
         }
       }
 
@@ -2484,6 +2656,13 @@ async function startServer() {
   });
 
   const removeInstallationRecord = (inst: InstallationRecord) => {
+    for (const line of inst.lineItems || []) {
+      const cat = store.db.inventoryItems.find((x) => x.id === line.itemId);
+      if (cat && cat.unit !== 'service' && cat.category !== 'Service') {
+        cat.stockQty = Math.round((cat.stockQty + line.quantity) * 100) / 100;
+        cat.updatedAt = new Date().toISOString();
+      }
+    }
     store.db.installations = store.db.installations.filter((i) => i.id !== inst.id);
     if (inst.consumerId) {
       store.db.ledgerEntries = store.db.ledgerEntries.filter(
@@ -2559,6 +2738,238 @@ async function startServer() {
     store.save();
     broadcastChange('installations', `Deleted ${targets.length} installation request(s)`, req.authUser);
     res.json({ ok: true, deletedCount: targets.length });
+  });
+
+  // --- INVENTORY & PRICING ---
+  app.get('/api/inventory', requireAuth, requirePermission('inventory', 'read'), (req, res) => {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const category = String(req.query.category || '').trim();
+    const activeOnly = req.query.activeOnly === 'true';
+
+    let items = [...store.db.inventoryItems];
+    if (activeOnly) items = items.filter((item) => item.isActive);
+    if (category) items = items.filter((item) => item.category === category);
+    if (q) {
+      items = items.filter(
+        (item) =>
+          item.name.toLowerCase().includes(q) ||
+          item.itemCode.toLowerCase().includes(q) ||
+          item.category.toLowerCase().includes(q) ||
+          item.description.toLowerCase().includes(q)
+      );
+    }
+
+    const categories = Array.from(
+      new Set(['Service', 'Pipe & Hose', 'Fittings & Valves', 'Meter & Accessories', 'Tools & Hardware', 'Other', ...store.db.inventoryItems.map((i) => i.category)])
+    );
+
+    res.json({ items, categories });
+  });
+
+  app.post('/api/inventory', requireAuth, requirePermission('inventory', 'create'), (req: AuthenticatedRequest, res) => {
+    const {
+      itemCode,
+      name,
+      category = 'Fittings & Valves',
+      unit = 'piece',
+      unitPricePesos,
+      stockQty = 0,
+      isActive = true,
+      description = '',
+    } = req.body as {
+      itemCode?: string;
+      name?: string;
+      category?: string;
+      unit?: string;
+      unitPricePesos?: number;
+      stockQty?: number;
+      isActive?: boolean;
+      description?: string;
+    };
+
+    if (!name?.trim() || unitPricePesos === undefined || Number.isNaN(Number(unitPricePesos)) || Number(unitPricePesos) < 0) {
+      res.status(400).json({ error: 'Item name and a valid non-negative unit price are required.' });
+      return;
+    }
+
+    const normalizedName = name.trim();
+    if (store.db.inventoryItems.some((i) => i.name.toLowerCase() === normalizedName.toLowerCase())) {
+      res.status(409).json({ error: `An inventory item named "${normalizedName}" already exists.` });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const item: InventoryItem = {
+      id: `inv-${crypto.randomUUID().slice(0, 8)}`,
+      itemCode: (itemCode || '').trim() || store.nextInventoryCode(),
+      name: normalizedName,
+      category: category.trim() || 'Fittings & Valves',
+      unit: unit.trim() || 'piece',
+      unitPriceCents: toCents(Number(unitPricePesos)),
+      stockQty: Math.max(0, Number(stockQty) || 0),
+      isActive: Boolean(isActive),
+      description: description.trim(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.db.inventoryItems.unshift(item);
+
+    store.addAudit({
+      userId: req.authUser!.id,
+      userName: req.authUser!.fullName,
+      userRole: req.authUser!.role,
+      action: 'Created Inventory Item',
+      module: 'Inventory',
+      affectedRecord: `${item.itemCode} — ${item.name}`,
+      newValue: `${formatPeso(item.unitPriceCents)} / ${item.unit}`,
+    });
+    store.save();
+    broadcastChange('inventory', `Added inventory item ${item.name}`, req.authUser);
+    res.status(201).json({ item });
+  });
+
+  app.post('/api/inventory/seed-defaults', requireAuth, requirePermission('inventory', 'create'), (req: AuthenticatedRequest, res) => {
+    const presets = defaultWaterworksInventoryPresets();
+    const now = new Date().toISOString();
+    let addedCount = 0;
+
+    for (const preset of presets) {
+      const exists = store.db.inventoryItems.some(
+        (item) => item.name.toLowerCase() === preset.name.toLowerCase()
+      );
+      if (!exists) {
+        store.db.inventoryItems.push({
+          id: `inv-${crypto.randomUUID().slice(0, 8)}`,
+          itemCode: store.nextInventoryCode(),
+          ...preset,
+          createdAt: now,
+          updatedAt: now,
+        });
+        addedCount += 1;
+      }
+    }
+
+    if (addedCount > 0) {
+      store.addAudit({
+        userId: req.authUser!.id,
+        userName: req.authUser!.fullName,
+        userRole: req.authUser!.role,
+        action: 'Loaded Standard Waterworks Inventory Items',
+        module: 'Inventory',
+        affectedRecord: `${addedCount} standard item(s)`,
+      });
+      store.save();
+      broadcastChange('inventory', `Added ${addedCount} standard waterworks item(s)`, req.authUser);
+    }
+
+    res.json({ ok: true, addedCount });
+  });
+
+  app.patch('/api/inventory/:id', requireAuth, requirePermission('inventory', 'update'), (req: AuthenticatedRequest, res) => {
+    const item = store.db.inventoryItems.find((x) => x.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Inventory item not found.' });
+      return;
+    }
+
+    const {
+      itemCode,
+      name,
+      category,
+      unit,
+      unitPricePesos,
+      stockQty,
+      isActive,
+      description,
+    } = req.body as {
+      itemCode?: string;
+      name?: string;
+      category?: string;
+      unit?: string;
+      unitPricePesos?: number;
+      stockQty?: number;
+      isActive?: boolean;
+      description?: string;
+    };
+
+    const prevValue = `${item.name} (${formatPeso(item.unitPriceCents)}/${item.unit})`;
+    if (itemCode?.trim()) item.itemCode = itemCode.trim();
+    if (name?.trim()) item.name = name.trim();
+    if (category?.trim()) item.category = category.trim();
+    if (unit?.trim()) item.unit = unit.trim();
+    if (unitPricePesos !== undefined && !Number.isNaN(Number(unitPricePesos))) {
+      item.unitPriceCents = Math.max(0, toCents(Number(unitPricePesos)));
+    }
+    if (stockQty !== undefined && !Number.isNaN(Number(stockQty))) {
+      item.stockQty = Math.max(0, Number(stockQty));
+    }
+    if (typeof isActive === 'boolean') item.isActive = isActive;
+    if (typeof description === 'string') item.description = description.trim();
+    item.updatedAt = new Date().toISOString();
+
+    store.addAudit({
+      userId: req.authUser!.id,
+      userName: req.authUser!.fullName,
+      userRole: req.authUser!.role,
+      action: 'Updated Inventory Item',
+      module: 'Inventory',
+      affectedRecord: `${item.itemCode} — ${item.name}`,
+      previousValue: prevValue,
+      newValue: `${item.name} (${formatPeso(item.unitPriceCents)}/${item.unit})`,
+    });
+    store.save();
+    broadcastChange('inventory', `Updated inventory item ${item.name}`, req.authUser);
+    res.json({ item });
+  });
+
+  app.delete('/api/inventory/:id', requireAuth, requirePermission('inventory', 'delete'), (req: AuthenticatedRequest, res) => {
+    const item = store.db.inventoryItems.find((x) => x.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Inventory item not found.' });
+      return;
+    }
+    store.db.inventoryItems = store.db.inventoryItems.filter((x) => x.id !== item.id);
+    store.addAudit({
+      userId: req.authUser!.id,
+      userName: req.authUser!.fullName,
+      userRole: req.authUser!.role,
+      action: 'Deleted Inventory Item',
+      module: 'Inventory',
+      affectedRecord: `${item.itemCode} — ${item.name}`,
+      previousValue: `${formatPeso(item.unitPriceCents)} / ${item.unit}`,
+    });
+    store.save();
+    broadcastChange('inventory', `Deleted inventory item ${item.name}`, req.authUser);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/inventory/bulk-delete', requireAuth, requirePermission('inventory', 'delete'), (req: AuthenticatedRequest, res) => {
+    const { ids, deleteAll } = req.body as { ids?: string[]; deleteAll?: boolean };
+    let deletedCount = 0;
+    if (deleteAll) {
+      deletedCount = store.db.inventoryItems.length;
+      store.db.inventoryItems = [];
+    } else if (Array.isArray(ids) && ids.length > 0) {
+      const idSet = new Set(ids);
+      const before = store.db.inventoryItems.length;
+      store.db.inventoryItems = store.db.inventoryItems.filter((x) => !idSet.has(x.id));
+      deletedCount = before - store.db.inventoryItems.length;
+    } else {
+      res.status(400).json({ error: 'Select one or more items or specify deleteAll.' });
+      return;
+    }
+
+    store.addAudit({
+      userId: req.authUser!.id,
+      userName: req.authUser!.fullName,
+      userRole: req.authUser!.role,
+      action: deleteAll ? 'Deleted All Inventory Items' : 'Bulk Deleted Inventory Items',
+      module: 'Inventory',
+      affectedRecord: `${deletedCount} item(s)`,
+    });
+    store.save();
+    broadcastChange('inventory', `Deleted ${deletedCount} inventory item(s)`, req.authUser);
+    res.json({ ok: true, deletedCount });
   });
 
   app.post('/api/disconnections', requireAuth, requirePermission('installations', 'update'), (req: AuthenticatedRequest, res) => {
@@ -3453,6 +3864,7 @@ async function startServer() {
       billAdjustments: payload.billAdjustments || [],
       payments: payload.payments || [],
       installations: payload.installations || [],
+      inventoryItems: payload.inventoryItems || [],
       disconnections: payload.disconnections || [],
       reconnections: payload.reconnections || [],
       penalties: payload.penalties || [],
