@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AuthView } from './components/AuthView.tsx';
 import { Layout } from './components/Layout.tsx';
-import { apiRequest, setAuthToken } from './lib/api.ts';
+import {
+  apiRequest,
+  getAuthToken,
+  getStoredModule,
+  setAuthToken,
+  setStoredModule,
+} from './lib/api.ts';
 import { useRealtime } from './lib/useRealtime.ts';
 import { canAccessModule } from './shared/permissions.ts';
 import type {
@@ -47,13 +53,43 @@ export default function App() {
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState(false);
 
+  const [restoringSession, setRestoringSession] = useState(() => Boolean(getAuthToken()));
+
   const loadAuthStatus = useCallback(async () => {
     const status = await apiRequest<AuthStatusResponse>('/api/auth/status');
     setAuthStatus(status);
   }, []);
 
   useEffect(() => {
-    void loadAuthStatus();
+    let active = true;
+    const init = async () => {
+      try {
+        await loadAuthStatus();
+        const token = getAuthToken();
+        if (token) {
+          try {
+            const me = await apiRequest<{ user: UserRecord; settings: SystemSettings }>('/api/auth/me');
+            if (!active) return;
+            setUser(me.user);
+            setSettings(me.settings);
+            const savedMod = getStoredModule() as ModuleId | null;
+            if (savedMod && canAccessModule(me.user.role, savedMod)) {
+              setActiveModule(savedMod);
+            }
+          } catch {
+            if (!active) return;
+            setAuthToken(null);
+            setStoredModule(null);
+          }
+        }
+      } finally {
+        if (active) setRestoringSession(false);
+      }
+    };
+    void init();
+    return () => {
+      active = false;
+    };
   }, [loadAuthStatus]);
 
   useEffect(() => {
@@ -128,6 +164,7 @@ export default function App() {
     setSettings(sysSettings);
     setSessionExpiredNotice(null);
     setActiveModule('dashboard');
+    setStoredModule('dashboard');
   };
 
   const handleLogout = async () => {
@@ -137,6 +174,7 @@ export default function App() {
       // Ignore logout network errors
     }
     setAuthToken(null);
+    setStoredModule(null);
     setUser(null);
     setNotifications([]);
     await loadAuthStatus();
@@ -157,6 +195,7 @@ export default function App() {
   const handleNavigate = (mod: ModuleId) => {
     if (user && canAccessModule(user.role, mod)) {
       setActiveModule(mod);
+      setStoredModule(mod);
     }
   };
 
@@ -164,10 +203,11 @@ export default function App() {
     if (user && canAccessModule(user.role, 'ledger')) {
       setLedgerConsumerId(consumerId);
       setActiveModule('ledger');
+      setStoredModule('ledger');
     }
   };
 
-  if (!authStatus) {
+  if (!authStatus || restoringSession) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500 dark:bg-slate-950">
         Connecting to AquaLedger WBCS...

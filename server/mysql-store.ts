@@ -42,7 +42,7 @@ const SCHEMA_STATEMENTS: string[] = [
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS system_settings (
+  `CREATE TABLE IF NOT EXISTS wbcs_system_settings (
     id VARCHAR(32) PRIMARY KEY,
     provider_name VARCHAR(255) NOT NULL,
     provider_address VARCHAR(255) NOT NULL,
@@ -57,7 +57,7 @@ const SCHEMA_STATEMENTS: string[] = [
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS users (
+  `CREATE TABLE IF NOT EXISTS wbcs_users (
     id VARCHAR(64) PRIMARY KEY,
     username VARCHAR(80) NOT NULL,
     full_name VARCHAR(160) NOT NULL,
@@ -69,14 +69,14 @@ const SCHEMA_STATEMENTS: string[] = [
     last_login_at VARCHAR(40) NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS employee_roles (
+  `CREATE TABLE IF NOT EXISTS wbcs_employee_roles (
     id VARCHAR(64) PRIMARY KEY,
     name VARCHAR(100) NOT NULL,
     description TEXT NOT NULL,
     created_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS employees (
+  `CREATE TABLE IF NOT EXISTS wbcs_employees (
     id VARCHAR(64) PRIMARY KEY,
     employee_code VARCHAR(40) NOT NULL,
     first_name VARCHAR(80) NOT NULL,
@@ -93,7 +93,7 @@ const SCHEMA_STATEMENTS: string[] = [
     updated_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS consumers (
+  `CREATE TABLE IF NOT EXISTS wbcs_consumers (
     id VARCHAR(64) PRIMARY KEY,
     account_number VARCHAR(64) NOT NULL,
     first_name VARCHAR(80) NOT NULL,
@@ -111,7 +111,7 @@ const SCHEMA_STATEMENTS: string[] = [
     is_archived TINYINT(1) NOT NULL DEFAULT 0
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS water_rates (
+  `CREATE TABLE IF NOT EXISTS wbcs_water_rates (
     id VARCHAR(64) PRIMARY KEY,
     consumer_type VARCHAR(80) NOT NULL,
     minimum_cubic_meters INT NOT NULL,
@@ -123,7 +123,7 @@ const SCHEMA_STATEMENTS: string[] = [
     updated_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS meter_readings (
+  `CREATE TABLE IF NOT EXISTS wbcs_meter_readings (
     id VARCHAR(64) PRIMARY KEY,
     consumer_id VARCHAR(64) NOT NULL,
     account_number VARCHAR(64) NOT NULL,
@@ -142,7 +142,7 @@ const SCHEMA_STATEMENTS: string[] = [
     created_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS bills (
+  `CREATE TABLE IF NOT EXISTS wbcs_bills (
     id VARCHAR(64) PRIMARY KEY,
     bill_number VARCHAR(64) NOT NULL,
     consumer_id VARCHAR(64) NOT NULL,
@@ -173,7 +173,7 @@ const SCHEMA_STATEMENTS: string[] = [
     created_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS bill_adjustments (
+  `CREATE TABLE IF NOT EXISTS wbcs_bill_adjustments (
     id VARCHAR(64) PRIMARY KEY,
     bill_id VARCHAR(64) NOT NULL,
     bill_number VARCHAR(64) NOT NULL,
@@ -193,7 +193,7 @@ const SCHEMA_STATEMENTS: string[] = [
     reviewed_at VARCHAR(40) NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS payments (
+  `CREATE TABLE IF NOT EXISTS wbcs_payments (
     id VARCHAR(64) PRIMARY KEY,
     receipt_number VARCHAR(64) NOT NULL,
     consumer_id VARCHAR(64) NOT NULL,
@@ -211,7 +211,7 @@ const SCHEMA_STATEMENTS: string[] = [
     void_reason TEXT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS installations (
+  `CREATE TABLE IF NOT EXISTS wbcs_installations (
     id VARCHAR(64) PRIMARY KEY,
     reference_number VARCHAR(64) NOT NULL,
     consumer_id VARCHAR(64) NULL,
@@ -233,7 +233,7 @@ const SCHEMA_STATEMENTS: string[] = [
     created_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS disconnections (
+  `CREATE TABLE IF NOT EXISTS wbcs_disconnections (
     id VARCHAR(64) PRIMARY KEY,
     consumer_id VARCHAR(64) NOT NULL,
     account_number VARCHAR(64) NOT NULL,
@@ -245,7 +245,7 @@ const SCHEMA_STATEMENTS: string[] = [
     created_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS reconnections (
+  `CREATE TABLE IF NOT EXISTS wbcs_reconnections (
     id VARCHAR(64) PRIMARY KEY,
     consumer_id VARCHAR(64) NOT NULL,
     account_number VARCHAR(64) NOT NULL,
@@ -262,7 +262,7 @@ const SCHEMA_STATEMENTS: string[] = [
     created_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS penalties (
+  `CREATE TABLE IF NOT EXISTS wbcs_penalties (
     id VARCHAR(64) PRIMARY KEY,
     bill_id VARCHAR(64) NOT NULL,
     bill_number VARCHAR(64) NOT NULL,
@@ -275,7 +275,7 @@ const SCHEMA_STATEMENTS: string[] = [
     applied_by_name VARCHAR(120) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS ledger_entries (
+  `CREATE TABLE IF NOT EXISTS wbcs_ledger_entries (
     id VARCHAR(64) PRIMARY KEY,
     consumer_id VARCHAR(64) NOT NULL,
     entry_date VARCHAR(20) NOT NULL,
@@ -287,7 +287,7 @@ const SCHEMA_STATEMENTS: string[] = [
     running_balance_cents INT NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS complaints (
+  `CREATE TABLE IF NOT EXISTS wbcs_complaints (
     id VARCHAR(64) PRIMARY KEY,
     reference_number VARCHAR(64) NOT NULL,
     consumer_id VARCHAR(64) NOT NULL,
@@ -303,7 +303,7 @@ const SCHEMA_STATEMENTS: string[] = [
     date_resolved VARCHAR(20) NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS accounting_entries (
+  `CREATE TABLE IF NOT EXISTS wbcs_accounting_entries (
     id VARCHAR(64) PRIMARY KEY,
     entry_date VARCHAR(20) NOT NULL,
     category VARCHAR(64) NOT NULL,
@@ -314,7 +314,7 @@ const SCHEMA_STATEMENTS: string[] = [
     notes TEXT NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS tasks (
+  `CREATE TABLE IF NOT EXISTS wbcs_tasks (
     id VARCHAR(64) PRIMARY KEY,
     task_code VARCHAR(32) NOT NULL,
     title VARCHAR(255) NOT NULL,
@@ -336,7 +336,7 @@ const SCHEMA_STATEMENTS: string[] = [
     updated_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS notifications (
+  `CREATE TABLE IF NOT EXISTS wbcs_notifications (
     id VARCHAR(64) PRIMARY KEY,
     title VARCHAR(200) NOT NULL,
     message TEXT NOT NULL,
@@ -345,7 +345,7 @@ const SCHEMA_STATEMENTS: string[] = [
     created_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
-  `CREATE TABLE IF NOT EXISTS audit_logs (
+  `CREATE TABLE IF NOT EXISTS wbcs_audit_logs (
     id VARCHAR(64) PRIMARY KEY,
     user_id VARCHAR(64) NOT NULL,
     user_name VARCHAR(160) NOT NULL,
@@ -394,7 +394,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'system_settings',
+      'wbcs_system_settings',
       [
         'id',
         'provider_name',
@@ -427,7 +427,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'users',
+      'wbcs_users',
       ['id', 'username', 'full_name', 'email', 'role', 'is_protected_admin', 'is_active', 'created_at', 'last_login_at'],
       db.users.map((u) => [
         u.id,
@@ -444,14 +444,14 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'employee_roles',
+      'wbcs_employee_roles',
       ['id', 'name', 'description', 'created_at'],
       db.employeeRoles.map((r) => [r.id, r.name, r.description, r.createdAt])
     );
 
     await replaceTableRows(
       conn,
-      'employees',
+      'wbcs_employees',
       [
         'id',
         'employee_code',
@@ -488,7 +488,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'consumers',
+      'wbcs_consumers',
       [
         'id',
         'account_number',
@@ -527,7 +527,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'water_rates',
+      'wbcs_water_rates',
       [
         'id',
         'consumer_type',
@@ -554,7 +554,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'meter_readings',
+      'wbcs_meter_readings',
       [
         'id',
         'consumer_id',
@@ -595,7 +595,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'bills',
+      'wbcs_bills',
       [
         'id',
         'bill_number',
@@ -660,7 +660,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'bill_adjustments',
+      'wbcs_bill_adjustments',
       [
         'id',
         'bill_id',
@@ -703,7 +703,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'payments',
+      'wbcs_payments',
       [
         'id',
         'receipt_number',
@@ -742,7 +742,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'installations',
+      'wbcs_installations',
       [
         'id',
         'reference_number',
@@ -789,7 +789,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'disconnections',
+      'wbcs_disconnections',
       ['id', 'consumer_id', 'account_number', 'consumer_name', 'disconnection_date', 'reason', 'overdue_amount_cents', 'responsible_personnel', 'created_at'],
       db.disconnections.map((d) => [
         d.id,
@@ -806,7 +806,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'reconnections',
+      'wbcs_reconnections',
       [
         'id',
         'consumer_id',
@@ -843,7 +843,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'penalties',
+      'wbcs_penalties',
       ['id', 'bill_id', 'bill_number', 'consumer_id', 'consumer_name', 'amount_cents', 'basis_amount_cents', 'percentage_applied', 'applied_date', 'applied_by_name'],
       db.penalties.map((p) => [
         p.id,
@@ -861,7 +861,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'ledger_entries',
+      'wbcs_ledger_entries',
       ['id', 'consumer_id', 'entry_date', 'entry_type', 'description', 'source_reference', 'debit_cents', 'credit_cents', 'running_balance_cents'],
       db.ledgerEntries.map((l) => [
         l.id,
@@ -878,7 +878,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'complaints',
+      'wbcs_complaints',
       [
         'id',
         'reference_number',
@@ -913,7 +913,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'accounting_entries',
+      'wbcs_accounting_entries',
       ['id', 'entry_date', 'category', 'reference_number', 'consumer_name', 'amount_cents', 'direction', 'notes'],
       db.accountingEntries.map((a) => [
         a.id,
@@ -929,7 +929,7 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'tasks',
+      'wbcs_tasks',
       [
         'id',
         'task_code',
@@ -976,14 +976,14 @@ async function writeDatabaseToMysql(db: WbcsDatabase): Promise<void> {
 
     await replaceTableRows(
       conn,
-      'notifications',
+      'wbcs_notifications',
       ['id', 'title', 'message', 'category', 'target_module', 'created_at'],
       db.notifications.map((n) => [n.id, n.title, n.message, n.category, n.targetModule, n.createdAt])
     );
 
     await replaceTableRows(
       conn,
-      'audit_logs',
+      'wbcs_audit_logs',
       ['id', 'user_id', 'user_name', 'user_role', 'action', 'module', 'affected_record', 'transaction_reference', 'previous_value', 'new_value', 'timestamp'],
       db.auditLogs.map((a) => [
         a.id,

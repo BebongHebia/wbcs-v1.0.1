@@ -1,11 +1,60 @@
-let inMemoryToken: string | null = null;
+const TOKEN_STORAGE_KEY = 'wbcs_auth_token';
+const MODULE_STORAGE_KEY = 'wbcs_active_module';
+
+function readStorage(key: string): string | null {
+  try {
+    const val = window.localStorage.getItem(key);
+    if (val) return val;
+  } catch {
+    // Ignore storage access errors in restricted frames
+  }
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string | null): void {
+  try {
+    if (value === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore
+  }
+  try {
+    if (value === null) window.sessionStorage.removeItem(key);
+    else window.sessionStorage.setItem(key, value);
+  } catch {
+    // Ignore
+  }
+}
+
+let inMemoryToken: string | null = typeof window !== 'undefined' ? readStorage(TOKEN_STORAGE_KEY) : null;
 
 export function setAuthToken(token: string | null): void {
   inMemoryToken = token;
+  if (typeof window !== 'undefined') {
+    writeStorage(TOKEN_STORAGE_KEY, token);
+  }
 }
 
 export function getAuthToken(): string | null {
+  if (!inMemoryToken && typeof window !== 'undefined') {
+    inMemoryToken = readStorage(TOKEN_STORAGE_KEY);
+  }
   return inMemoryToken;
+}
+
+export function getStoredModule(): string | null {
+  if (typeof window === 'undefined') return null;
+  return readStorage(MODULE_STORAGE_KEY);
+}
+
+export function setStoredModule(moduleId: string | null): void {
+  if (typeof window !== 'undefined') {
+    writeStorage(MODULE_STORAGE_KEY, moduleId);
+  }
 }
 
 export class ApiError extends Error {
