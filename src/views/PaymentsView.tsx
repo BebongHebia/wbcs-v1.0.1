@@ -3,7 +3,7 @@ import { CreditCard, Printer, RotateCcw, Search, UserCheck, X } from 'lucide-rea
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { apiRequest } from '../lib/api.ts';
 import { showErrorAlert, showSuccessToast } from '../lib/swal.ts';
-import { formatPeso, hasActionPermission, STANDARD_ZONES } from '../shared/permissions.ts';
+import { formatPeso, hasActionPermission, STANDARD_ZONES, toCents } from '../shared/permissions.ts';
 import type {
   BillRecord,
   ConsumerRecord,
@@ -44,6 +44,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [targetBill, setTargetBill] = useState<BillRecord | null>(null);
   const [amountPesos, setAmountPesos] = useState('');
+  const [cashTenderedPesos, setCashTenderedPesos] = useState('');
   const [method, setMethod] = useState<PaymentMethod>('Cash');
   const [providerReference, setProviderReference] = useState('');
   const [includeInstallations, setIncludeInstallations] = useState(true);
@@ -140,6 +141,26 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
     });
   }, [payments, selectedConsumerId, receiptSearch]);
 
+  const cashChangeSummary = useMemo(() => {
+    const parsedAmount = Number(amountPesos || 0);
+    const paymentAmountCents = Number.isNaN(parsedAmount) ? 0 : Math.max(0, toCents(parsedAmount));
+    const hasTenderedInput =
+      method === 'Cash' &&
+      cashTenderedPesos.trim() !== '' &&
+      !Number.isNaN(Number(cashTenderedPesos));
+    const cashTenderedCents = hasTenderedInput
+      ? Math.max(0, toCents(Number(cashTenderedPesos)))
+      : paymentAmountCents;
+    const diffCents = cashTenderedCents - paymentAmountCents;
+    return {
+      paymentAmountCents,
+      hasTenderedInput,
+      cashTenderedCents,
+      changeCents: Math.max(0, diffCents),
+      shortfallCents: diffCents < 0 ? Math.abs(diffCents) : 0,
+    };
+  }, [amountPesos, cashTenderedPesos, method]);
+
   const openPaymentModal = (billForTarget?: BillRecord | null) => {
     if (!selectedConsumer) return;
     setTargetBill(billForTarget || null);
@@ -156,6 +177,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
       setIncludeInstallations(true);
       setIncludeReconnection(true);
     }
+    setCashTenderedPesos('');
     setMethod('Cash');
     setProviderReference('');
     setAllowAdvanceCredit(false);
@@ -165,6 +187,13 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
   const handleProcessPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedConsumerId) return;
+    if (method === 'Cash' && cashChangeSummary.hasTenderedInput && cashChangeSummary.shortfallCents > 0) {
+      await showErrorAlert(
+        'Insufficient Cash Tendered',
+        `Cash received (${formatPeso(cashChangeSummary.cashTenderedCents)}) is short by ${formatPeso(cashChangeSummary.shortfallCents)} for a ${formatPeso(cashChangeSummary.paymentAmountCents)} payment.`
+      );
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await apiRequest<{ payment: PaymentRecord }>('/api/payments', {
@@ -172,6 +201,10 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
         body: JSON.stringify({
           consumerId: selectedConsumerId,
           amountPesos: Number(amountPesos),
+          cashTenderedPesos:
+            method === 'Cash' && cashChangeSummary.hasTenderedInput
+              ? Number(cashTenderedPesos)
+              : undefined,
           method,
           providerReference: providerReference.trim() || undefined,
           targetBillIds: targetBill ? [targetBill.id] : undefined,
@@ -184,11 +217,16 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
       setTargetBill(null);
       setProviderReference('');
       setAmountPesos('');
+      setCashTenderedPesos('');
       await load();
       setReceipt(res.payment);
+      const changeNote =
+        res.payment.method === 'Cash' && (res.payment.changeCents || 0) > 0
+          ? ` Change: ${formatPeso(res.payment.changeCents!)}.`
+          : '';
       await showSuccessToast(
         'Payment Posted',
-        `Receipt ${res.payment.receiptNumber} issued for ${formatPeso(res.payment.amountCents)}.`
+        `Receipt ${res.payment.receiptNumber} issued for ${formatPeso(res.payment.amountCents)}.${changeNote}`
       );
     } catch (err) {
       await showErrorAlert(
@@ -637,7 +675,13 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
                             {p.allocations.map((a) => `${a.label}: ${formatPeso(a.amountCents)}`).join(' · ')}
                           </td>
                           <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                            {formatPeso(p.amountCents)}
+                            <div>{formatPeso(p.amountCents)}</div>
+                            {p.method === 'Cash' && (p.changeCents || 0) > 0 && (
+                              <div className="text-[11px] font-normal text-slate-500">
+                                Tendered {formatPeso(p.cashTenderedCents || p.amountCents)} · Change{' '}
+                                {formatPeso(p.changeCents || 0)}
+                              </div>
+                            )}
                           </td>
                           <td className="px-4 py-3">
                             <span
@@ -761,7 +805,13 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
                   </label>
                   <select
                     value={method}
-                    onChange={(e) => setMethod(e.target.value as PaymentMethod)}
+                    onChange={(e) => {
+                      const nextMethod = e.target.value as PaymentMethod;
+                      setMethod(nextMethod);
+                      if (nextMethod !== 'Cash') {
+                        setCashTenderedPesos('');
+                      }
+                    }}
                     className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
                   >
                     <option value="Cash">Cash (Counter)</option>
@@ -771,6 +821,90 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
                   </select>
                 </div>
               </div>
+
+              {method === 'Cash' && (
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Cash Tendered &amp; Change Computation
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCashTenderedPesos(
+                            cashChangeSummary.paymentAmountCents > 0
+                              ? (cashChangeSummary.paymentAmountCents / 100).toFixed(2)
+                              : ''
+                          )
+                        }
+                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        Exact
+                      </button>
+                      {[100, 200, 500, 1000].map((denom) => (
+                        <button
+                          key={denom}
+                          type="button"
+                          onClick={() => setCashTenderedPesos(denom.toFixed(2))}
+                          className="rounded border border-slate-300 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          ₱{denom}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mt-2.5 grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                        Cash Received / Tendered (₱)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={cashTenderedPesos}
+                        onChange={(e) => setCashTenderedPesos(e.target.value)}
+                        placeholder={
+                          cashChangeSummary.paymentAmountCents > 0
+                            ? `Exact (${(cashChangeSummary.paymentAmountCents / 100).toFixed(2)})`
+                            : '0.00'
+                        }
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-sm font-semibold dark:border-slate-700 dark:bg-slate-900"
+                      />
+                    </div>
+
+                    <div className="flex flex-col justify-center rounded-md border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                      <div className="text-[11px] font-medium text-slate-500">
+                        {cashChangeSummary.shortfallCents > 0 ? 'Cash Shortfall' : 'Change Due'}
+                      </div>
+                      <div
+                        className={`mt-0.5 font-mono text-base font-bold tabular-nums ${
+                          cashChangeSummary.shortfallCents > 0
+                            ? 'text-red-700 dark:text-red-400'
+                            : cashChangeSummary.changeCents > 0
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {cashChangeSummary.shortfallCents > 0
+                          ? `Short by ${formatPeso(cashChangeSummary.shortfallCents)}`
+                          : formatPeso(cashChangeSummary.changeCents)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 text-[11px] text-slate-500 dark:border-slate-800">
+                    <span>
+                      Applied: <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">{formatPeso(cashChangeSummary.paymentAmountCents)}</span>
+                    </span>
+                    <span>
+                      Tendered: <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">{formatPeso(cashChangeSummary.cashTenderedCents)}</span>
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {(method === 'GCash' || method === 'Online Gateway' || method === 'Bank Transfer') && (
                 <div>
@@ -834,7 +968,12 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
               </button>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={
+                  submitting ||
+                  (method === 'Cash' &&
+                    cashChangeSummary.hasTenderedInput &&
+                    cashChangeSummary.shortfallCents > 0)
+                }
                 className="whitespace-nowrap rounded-md bg-blue-900 px-5 py-1.5 text-xs font-medium text-white hover:bg-blue-950 disabled:opacity-50"
               >
                 {submitting ? 'Verifying & Posting...' : 'Post Payment & Issue Receipt'}
@@ -900,6 +1039,18 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
                 <span>Total Amount Paid</span>
                 <span className="font-mono tabular-nums">{formatPeso(receipt.amountCents)}</span>
               </div>
+              {receipt.method === 'Cash' && receipt.cashTenderedCents !== undefined && (
+                <>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Cash Tendered</span>
+                    <span className="font-mono tabular-nums">{formatPeso(receipt.cashTenderedCents)}</span>
+                  </div>
+                  <div className="flex justify-between font-semibold text-emerald-700">
+                    <span>Change</span>
+                    <span className="font-mono tabular-nums">{formatPeso(receipt.changeCents || 0)}</span>
+                  </div>
+                </>
+              )}
               <div className="flex justify-between text-slate-600">
                 <span>Remaining Consumer Balance</span>
                 <span className="font-mono tabular-nums">{formatPeso(receipt.remainingConsumerBalanceCents)}</span>

@@ -1887,6 +1887,7 @@ async function startServer() {
     const {
       consumerId,
       amountPesos,
+      cashTenderedPesos,
       method = 'Cash',
       providerReference,
       targetBillIds,
@@ -1896,6 +1897,7 @@ async function startServer() {
     } = req.body as {
       consumerId?: string;
       amountPesos?: number;
+      cashTenderedPesos?: number;
       method?: PaymentMethod;
       providerReference?: string;
       targetBillIds?: string[];
@@ -1914,6 +1916,33 @@ async function startServer() {
     if (amountCents <= 0) {
       res.status(400).json({ error: 'Payment amount must be greater than zero.' });
       return;
+    }
+
+    let cashTenderedCents: number | undefined;
+    let changeCents: number | undefined;
+    if (method === 'Cash') {
+      const hasTendered =
+        cashTenderedPesos !== undefined &&
+        cashTenderedPesos !== null &&
+        String(cashTenderedPesos).trim() !== '';
+      if (hasTendered) {
+        const parsedTendered = Number(cashTenderedPesos);
+        if (Number.isNaN(parsedTendered) || parsedTendered <= 0) {
+          res.status(400).json({ error: 'Cash tendered must be a valid positive amount.' });
+          return;
+        }
+        cashTenderedCents = toCents(parsedTendered);
+        if (cashTenderedCents < amountCents) {
+          res.status(400).json({
+            error: `Cash tendered (${formatPeso(cashTenderedCents)}) cannot be less than the payment amount (${formatPeso(amountCents)}).`,
+          });
+          return;
+        }
+        changeCents = cashTenderedCents - amountCents;
+      } else {
+        cashTenderedCents = amountCents;
+        changeCents = 0;
+      }
     }
 
     // Online/GCash verification & duplicate callback prevention (Section 7.4)
@@ -2088,6 +2117,7 @@ async function startServer() {
       accountNumber: consumer.accountNumber,
       consumerName: `${consumer.firstName} ${consumer.middleName ? consumer.middleName + ' ' : ''}${consumer.lastName}`,
       amountCents,
+      ...(method === 'Cash' ? { cashTenderedCents, changeCents } : {}),
       method,
       providerReference: providerReference?.trim(),
       providerTransactionId,
@@ -2147,7 +2177,10 @@ async function startServer() {
       module: 'Payments',
       affectedRecord: `${receiptNumber} (${consumer.accountNumber})`,
       transactionReference: receiptNumber,
-      newValue: `${formatPeso(amountCents)} via ${method}`,
+      newValue:
+        method === 'Cash' && (changeCents || 0) > 0
+          ? `${formatPeso(amountCents)} via ${method} (Tendered ${formatPeso(cashTenderedCents!)}, Change ${formatPeso(changeCents!)})`
+          : `${formatPeso(amountCents)} via ${method}`,
     });
 
     store.save();

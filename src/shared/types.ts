@@ -230,6 +230,8 @@ export interface PaymentRecord {
   accountNumber: string;
   consumerName: string;
   amountCents: number;
+  cashTenderedCents?: number;
+  changeCents?: number;
   method: PaymentMethod;
   providerReference?: string;
   providerTransactionId?: string;
