@@ -22,7 +22,6 @@ import {
   verifySessionToken,
 } from './server/security.ts';
 import {
-  createSampleSeedData,
   defaultWaterworksInventoryPresets,
   store,
   type WbcsDatabase,
@@ -238,7 +237,6 @@ async function startServer() {
       adminPassword,
       provisionTeamRoles = true,
       teamPassword,
-      loadSampleData = true,
     } = req.body as {
       adminUsername?: string;
       adminFullName?: string;
@@ -246,7 +244,6 @@ async function startServer() {
       adminPassword?: string;
       provisionTeamRoles?: boolean;
       teamPassword?: string;
-      loadSampleData?: boolean;
     };
 
     if (!adminPassword || adminPassword.length < 6) {
@@ -261,7 +258,6 @@ async function startServer() {
       adminPassword,
       provisionTeamRoles,
       teamPassword,
-      loadSampleData,
     });
 
     const { token } = createSessionToken(adminUser.id, adminUser.role);
@@ -397,10 +393,8 @@ async function startServer() {
       .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
       .slice(0, 6);
 
-    const hasSampleData = consumers.some((c) => c.isSampleData) || bills.some((b) => b.isSampleData);
-
     res.json({
-      hasSampleData,
+      hasSampleData: false,
       role: req.authUser?.role,
       metrics: {
         totalConsumers,
@@ -3804,31 +3798,6 @@ async function startServer() {
     });
     store.save();
     res.json({ exportedAt: new Date().toISOString(), users: sanitizedUsers, ...safeData });
-  });
-
-  app.post('/api/backup/seed-sample', requireAuth, (req: AuthenticatedRequest, res) => {
-    if (req.authUser?.role !== 'Admin') {
-      res.status(403).json({ error: 'Only Admin can import sample seed data.' });
-      return;
-    }
-    const sample = createSampleSeedData();
-    const preservedUsers = store.db.users;
-    store.db = {
-      users: preservedUsers,
-      ...sample,
-      adminClaimed: true,
-    };
-    store.addAudit({
-      userId: req.authUser.id,
-      userName: req.authUser.fullName,
-      userRole: req.authUser.role,
-      action: 'Imported Sample JSON Seed Dataset',
-      module: 'Backup',
-      affectedRecord: 'WBCS Sample Seed Data',
-    });
-    store.save();
-    broadcastChange('dashboard', 'Workspace restored from sample JSON seed dataset', req.authUser);
-    res.json({ ok: true });
   });
 
   app.get('/api/backup/status', requireAuth, (req: AuthenticatedRequest, res) => {

@@ -109,11 +109,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, refres
         </div>
 
         <div className="flex items-center gap-3">
-          {data.hasSampleData && (
-            <span className="text-xs font-medium text-amber-700 dark:text-amber-400">
-              Includes Sample Prototype Records (Section 8)
-            </span>
-          )}
           <button
             type="button"
             onClick={() => void load()}

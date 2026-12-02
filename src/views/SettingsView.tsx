@@ -187,16 +187,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleSeedSample = async () => {
-    try {
-      await apiRequest('/api/backup/seed-sample', { method: 'POST' });
-      setNotice('Representative sample JSON seed dataset loaded.');
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sample seed failed.');
-    }
-  };
-
   const openWipeModal = () => {
     setWipeKeepOnlyAdminUsers(true);
     setWipeConfirmText('');
@@ -515,7 +505,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Export operational JSON snapshots, restore from backup, import representative sample seed records, download the MySQL DDL schema, or perform a full JSON + MySQL database wipe preserving only Admin account(s).
+            Export operational JSON snapshots, restore from backup, download the MySQL DDL schema, or perform a full JSON + MySQL database wipe preserving only Admin account(s).
           </p>
 
           {backupStatus && (
@@ -561,13 +551,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Restore from JSON
               <input type="file" accept="application/json" onChange={(e) => void handleRestoreFile(e)} className="hidden" />
             </label>
-            <button
-              type="button"
-              onClick={() => void handleSeedSample()}
-              className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-            >
-              Reload Sample JSON Seed Data
-            </button>
             <button
               type="button"
               onClick={() => void handleDownloadMysqlSchema()}

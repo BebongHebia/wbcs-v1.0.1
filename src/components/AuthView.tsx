@@ -33,7 +33,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [provisionTeamRoles, setProvisionTeamRoles] = useState(true);
   const [teamPassword, setTeamPassword] = useState('');
-  const [loadSampleData, setLoadSampleData] = useState(false);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -80,7 +79,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
             adminPassword,
             provisionTeamRoles,
             teamPassword: teamPassword.trim() || adminPassword,
-            loadSampleData,
           }),
         }
       );
@@ -229,23 +227,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
                         />
                       </div>
                     )}
-                  </div>
-
-                  <div>
-                    <label className="flex items-start gap-2.5 text-sm text-slate-800 dark:text-slate-200">
-                      <input
-                        type="checkbox"
-                        checked={loadSampleData}
-                        onChange={(e) => setLoadSampleData(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-800"
-                      />
-                      <span>
-                        <span className="font-medium">Load Representative Sample Barangay Dataset</span>
-                        <span className="block text-xs text-slate-500 dark:text-slate-400">
-                          Seeds water rates, 6 sample consumers, normal &amp; abnormal readings, staggered payments, and automated tasks (clearly marked as sample data).
-                        </span>
-                      </span>
-                    </label>
                   </div>
 
                   <button
