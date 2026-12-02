@@ -201,8 +201,12 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
     return Math.max(0, pres - previousReading);
   }, [presentReading, previousReading, isRolloverOrCorrection]);
 
+  const hasPresentReading = presentReading !== '' && !Number.isNaN(Number(presentReading));
+
   const liveWaterCharge = useMemo(() => {
-    if (!effectiveRate) return { minimumChargeCents: 0, excessChargeCents: 0, waterTotalCents: 0 };
+    if (!effectiveRate || !hasPresentReading) {
+      return { minimumChargeCents: 0, excessChargeCents: 0, waterTotalCents: 0 };
+    }
     const excessUnits = Math.max(0, calculatedConsumption - effectiveRate.minimumCubicMeters);
     const excessChargeCents = excessUnits * effectiveRate.excessRatePerCubicCents;
     return {
@@ -210,7 +214,7 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
       excessChargeCents,
       waterTotalCents: effectiveRate.minimumChargeCents + excessChargeCents,
     };
-  }, [effectiveRate, calculatedConsumption]);
+  }, [effectiveRate, hasPresentReading, calculatedConsumption]);
 
   const livePreviousArrearsCents = useMemo(
     () =>
@@ -222,7 +226,9 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
   );
 
   const liveAdditionalCents = toCents(Number(additionalChargesPesos || 0));
-  const liveCurrentBillTotalCents = liveWaterCharge.waterTotalCents + liveAdditionalCents;
+  const liveCurrentBillTotalCents = hasPresentReading
+    ? liveWaterCharge.waterTotalCents + liveAdditionalCents
+    : 0;
   const liveTotalPayableWithArrearsCents = liveCurrentBillTotalCents + livePreviousArrearsCents;
 
   const handleSubmitReading = async (e: React.FormEvent) => {
@@ -698,8 +704,9 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
                         {formatPeso(liveCurrentBillTotalCents)}
                       </div>
                       <div className="font-mono text-[11px] text-slate-500">
-                        Min {formatPeso(liveWaterCharge.minimumChargeCents)} + Excess{' '}
-                        {formatPeso(liveWaterCharge.excessChargeCents)}
+                        {hasPresentReading
+                          ? `Min ${formatPeso(liveWaterCharge.minimumChargeCents)} + Excess ${formatPeso(liveWaterCharge.excessChargeCents)}`
+                          : 'Enter present reading to compute'}
                       </div>
                     </div>
 
