@@ -11,7 +11,13 @@ import {
   generateMysqlDdlScript,
   selectEffectiveRate,
 } from './server/billing-engine.ts';
-import { getMysqlStatusInfo } from './server/mysql-store.ts';
+import {
+  countDatabaseRecords,
+  getMysqlStatusInfo,
+  getMysqlTableCounts,
+  hasExternalMysqlStateUpdate,
+  syncMysqlNow,
+} from './server/mysql-store.ts';
 import { RealtimeHub } from './server/realtime.ts';
 import {
   createSessionToken,
@@ -3800,19 +3806,68 @@ async function startServer() {
     res.json({ exportedAt: new Date().toISOString(), users: sanitizedUsers, ...safeData });
   });
 
-  app.get('/api/backup/status', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.get('/api/backup/status', requireAuth, async (req: AuthenticatedRequest, res) => {
     if (req.authUser?.role !== 'Admin') {
       res.status(403).json({ error: 'Only Admin can view database storage status.' });
       return;
     }
     const adminUsers = store.db.users.filter((u) => u.role === 'Admin' || u.isProtectedAdmin).length;
+    const jsonCounts = countDatabaseRecords(store.db);
+    const mysqlCounts = await getMysqlTableCounts();
+    const inSync =
+      mysqlCounts !== null &&
+      (Object.keys(jsonCounts) as Array<keyof typeof jsonCounts>).every(
+        (key) => jsonCounts[key] === mysqlCounts[key]
+      );
+
     res.json({
       jsonStore: 'data/wbcs-store.json',
       mysql: getMysqlStatusInfo(),
+      jsonCounts,
+      mysqlCounts,
+      inSync,
+      autoSyncMysqlToJson: store.db.settings.autoSyncMysqlToJson !== false,
       totalUsers: store.db.users.length,
       adminUsers,
       nonAdminUsers: Math.max(0, store.db.users.length - adminUsers),
     });
+  });
+
+  app.post('/api/backup/sync-mysql-to-json', requireAuth, async (req: AuthenticatedRequest, res) => {
+    if (req.authUser?.role !== 'Admin') {
+      res.status(403).json({ error: 'Only Admin can synchronize MySQL to the JSON data file.' });
+      return;
+    }
+    const result = await store.syncMysqlToJson();
+    if (!result.enabled || !result.synced) {
+      res.status(400).json({ error: result.error || 'Unable to sync MySQL to JSON data file.', ...result });
+      return;
+    }
+    store.addAudit({
+      userId: req.authUser.id,
+      userName: req.authUser.fullName,
+      userRole: req.authUser.role,
+      action: 'Synced MySQL -> JSON Datafile',
+      module: 'Backup',
+      affectedRecord: `${result.counts.consumers} consumers, ${result.counts.bills} bills, ${result.counts.payments} payments`,
+    });
+    store.save();
+    await syncMysqlNow(store.db);
+    broadcastChange('dashboard', 'JSON data file synchronized from MySQL database', req.authUser);
+    res.json({ ok: true, ...result });
+  });
+
+  app.patch('/api/backup/auto-sync', requireAuth, async (req: AuthenticatedRequest, res) => {
+    if (req.authUser?.role !== 'Admin') {
+      res.status(403).json({ error: 'Only Admin can update MySQL auto-sync settings.' });
+      return;
+    }
+    const { enabled } = (req.body || {}) as { enabled?: boolean };
+    store.db.settings.autoSyncMysqlToJson = Boolean(enabled);
+    store.save();
+    await syncMysqlNow(store.db);
+    broadcastChange('settings', 'Updated MySQL -> JSON auto-sync setting', req.authUser);
+    res.json({ ok: true, autoSyncMysqlToJson: store.db.settings.autoSyncMysqlToJson });
   });
 
   app.post('/api/backup/reset-clean', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -3913,6 +3968,30 @@ async function startServer() {
       }
     });
   }
+
+  const autoSyncTimer = setInterval(() => {
+    if (store.db.settings.autoSyncMysqlToJson === false) return;
+    void (async () => {
+      try {
+        const changed = await hasExternalMysqlStateUpdate();
+        if (!changed) return;
+        const result = await store.syncMysqlToJson();
+        if (result.synced) {
+          realtimeHub.broadcast({
+            type: 'data:changed',
+            module: 'dashboard',
+            summary: 'Auto-synced JSON data file from MySQL update',
+            actorName: 'MySQL Sync',
+            actorRole: 'Admin',
+            timestamp: new Date().toISOString(),
+          });
+        }
+      } catch {
+        // ignore transient polling failure
+      }
+    })();
+  }, 20000);
+  autoSyncTimer.unref();
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`AquaLedger WBCS server listening on http://localhost:${PORT}`);

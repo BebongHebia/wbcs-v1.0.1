@@ -474,6 +474,7 @@ export interface SystemSettings {
   abnormalConsumptionMultiplier: number;
   sessionTimeoutMinutes: number;
   consumerTypes: string[];
+  autoSyncMysqlToJson?: boolean;
 }
 
 export type TaskStatus = 'Pending' | 'In Progress' | 'Needs Approval' | 'Completed';

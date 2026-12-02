@@ -26,7 +26,16 @@ import type {
   WaterRateConfig,
 } from '../src/shared/types.ts';
 import { formatAccountNumber } from '../src/shared/permissions.ts';
-import { enqueueMysqlSync, initMysqlPersistence, syncMysqlNow } from './mysql-store.ts';
+import {
+  countDatabaseRecords,
+  enqueueMysqlSync,
+  ensureMysqlConnected,
+  initMysqlPersistence,
+  readDatabaseFromMysql,
+  refreshStatePayloadInMysql,
+  syncMysqlNow,
+  type DatabaseModuleCounts,
+} from './mysql-store.ts';
 import { hashPassword, revokeNonAdminSessions } from './security.ts';
 
 export interface WbcsDatabase {
@@ -97,6 +106,7 @@ export function defaultSettings(): SystemSettings {
       'Institutional',
       'Agricultural/Farming',
     ],
+    autoSyncMysqlToJson: true,
   };
 }
 
@@ -320,6 +330,10 @@ class StoreManager {
         mutated = true;
       }
     }
+    if (typeof parsed.settings.autoSyncMysqlToJson !== 'boolean') {
+      parsed.settings.autoSyncMysqlToJson = true;
+      mutated = true;
+    }
     return { db: parsed, mutated };
   }
 
@@ -356,6 +370,64 @@ class StoreManager {
     if (mysqlDb && Array.isArray(mysqlDb.users) && mysqlDb.settings) {
       const { db } = this.normalizeLoadedDb(mysqlDb);
       this.db = db;
+      this.writeJsonFile(this.db);
+    }
+  }
+
+  async syncMysqlToJson(): Promise<{
+    enabled: boolean;
+    synced: boolean;
+    error?: string;
+    syncedAt: string;
+    counts: DatabaseModuleCounts;
+  }> {
+    const syncedAt = new Date().toISOString();
+    const connected = await ensureMysqlConnected(this.db);
+    if (!connected) {
+      return {
+        enabled: false,
+        synced: false,
+        error: 'MySQL database is not connected. Verify MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, and MYSQL_DATABASE in .env.',
+        syncedAt,
+        counts: countDatabaseRecords(this.db),
+      };
+    }
+
+    try {
+      const result = await readDatabaseFromMysql(this.db);
+      if (!result) {
+        return {
+          enabled: false,
+          synced: false,
+          error: 'Unable to read records from MySQL.',
+          syncedAt,
+          counts: countDatabaseRecords(this.db),
+        };
+      }
+
+      const { db } = this.normalizeLoadedDb(result.db);
+      this.db = db;
+      this.writeJsonFile(this.db);
+
+      if (result.relationalModifiedState) {
+        await refreshStatePayloadInMysql(this.db);
+      }
+
+      return {
+        enabled: true,
+        synced: true,
+        syncedAt: new Date().toISOString(),
+        counts: countDatabaseRecords(this.db),
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        enabled: true,
+        synced: false,
+        error: message,
+        syncedAt,
+        counts: countDatabaseRecords(this.db),
+      };
     }
   }
 

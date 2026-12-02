@@ -1,9 +1,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Database, Download, Plus, Save, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Database, Download, Plus, RefreshCw, Save, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { showErrorAlert, showSuccessToast, showWarningAlert } from '../lib/swal.ts';
 import { formatPeso } from '../shared/permissions.ts';
 import type { SystemSettings, UserRecord, WaterRateConfig } from '../shared/types.ts';
+
+interface ModuleCounts {
+  users: number;
+  employees: number;
+  consumers: number;
+  readings: number;
+  bills: number;
+  payments: number;
+  installations: number;
+  inventoryItems: number;
+  complaints: number;
+  tasks: number;
+}
 
 interface BackupStatus {
   jsonStore: string;
@@ -12,10 +25,26 @@ interface BackupStatus {
     host?: string;
     port?: number;
     database?: string;
+    lastSyncAt?: string | null;
+    lastSyncDirection?: 'mysql-to-json' | 'json-to-mysql' | null;
+    lastSyncError?: string | null;
   };
+  jsonCounts: ModuleCounts;
+  mysqlCounts: ModuleCounts | null;
+  inSync: boolean;
+  autoSyncMysqlToJson: boolean;
   totalUsers: number;
   adminUsers: number;
   nonAdminUsers: number;
+}
+
+interface SyncMysqlToJsonResponse {
+  ok: boolean;
+  enabled: boolean;
+  synced: boolean;
+  error?: string;
+  syncedAt: string;
+  counts: ModuleCounts;
 }
 
 interface ResetDatabaseResponse {
@@ -54,6 +83,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   });
 
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
+  const [syncingMysqlToJson, setSyncingMysqlToJson] = useState(false);
+  const [updatingAutoSync, setUpdatingAutoSync] = useState(false);
   const [wipeModalOpen, setWipeModalOpen] = useState(false);
   const [wipeKeepOnlyAdminUsers, setWipeKeepOnlyAdminUsers] = useState(true);
   const [wipeConfirmText, setWipeConfirmText] = useState('');
@@ -184,6 +215,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invalid backup file.');
+    }
+  };
+
+  const handleSyncMysqlToJson = async () => {
+    if (!isAdmin) return;
+    setError(null);
+    setNotice(null);
+    setSyncingMysqlToJson(true);
+    try {
+      const res = await apiRequest<SyncMysqlToJsonResponse>('/api/backup/sync-mysql-to-json', {
+        method: 'POST',
+      });
+      const summary = `JSON data file synchronized from MySQL (${res.counts.consumers} consumers, ${res.counts.readings} readings, ${res.counts.bills} bills, ${res.counts.payments} payments).`;
+      await showSuccessToast('MySQL → JSON Synced', summary);
+      setNotice(summary);
+      await load();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to sync MySQL to JSON data file.';
+      setError(msg);
+      await showErrorAlert('Sync Failed', msg);
+    } finally {
+      setSyncingMysqlToJson(false);
+    }
+  };
+
+  const handleToggleAutoSync = async (enabled: boolean) => {
+    if (!isAdmin) return;
+    setUpdatingAutoSync(true);
+    setError(null);
+    try {
+      await apiRequest('/api/backup/auto-sync', {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled }),
+      });
+      await load();
+      await showSuccessToast(
+        enabled ? 'Auto-Sync Enabled' : 'Auto-Sync Paused',
+        enabled
+          ? 'External MySQL updates will automatically sync to the JSON data file.'
+          : 'JSON data file will sync from MySQL only on startup or manual sync.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update auto-sync setting.');
+    } finally {
+      setUpdatingAutoSync(false);
     }
   };
 
@@ -509,35 +585,92 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </p>
 
           {backupStatus && (
-            <div className="mt-3 grid gap-2 rounded-md border border-slate-200 bg-slate-50 p-3 text-xs sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-950/60">
-              <div>
-                <span className="block text-[11px] font-medium text-slate-500">JSON Database</span>
-                <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                  Active ({backupStatus.jsonStore})
-                </span>
-              </div>
-              <div>
-                <span className="block text-[11px] font-medium text-slate-500">MySQL Database</span>
-                {backupStatus.mysql.enabled ? (
+            <div className="mt-3 space-y-3">
+              <div className="grid gap-2 rounded-md border border-slate-200 bg-slate-50 p-3 text-xs sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-950/60">
+                <div>
+                  <span className="block text-[11px] font-medium text-slate-500">JSON Datafile</span>
                   <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                    Connected ({backupStatus.mysql.host}:{backupStatus.mysql.port}/{backupStatus.mysql.database})
+                    Active ({backupStatus.jsonStore})
                   </span>
-                ) : (
-                  <span className="font-mono font-semibold text-amber-700 dark:text-amber-400">
-                    Inactive (Local JSON Fallback)
-                  </span>
-                )}
+                </div>
+                <div>
+                  <span className="block text-[11px] font-medium text-slate-500">MySQL Database (Primary Source)</span>
+                  {backupStatus.mysql.enabled ? (
+                    <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                      Connected ({backupStatus.mysql.host}:{backupStatus.mysql.port}/{backupStatus.mysql.database})
+                    </span>
+                  ) : (
+                    <span className="font-mono font-semibold text-amber-700 dark:text-amber-400">
+                      Inactive (Local JSON Fallback)
+                    </span>
+                  )}
+                </div>
+                <div>
+                  <span className="block text-[11px] font-medium text-slate-500">MySQL → JSON Sync Status</span>
+                  {backupStatus.mysql.enabled ? (
+                    <span className="inline-flex items-center gap-1 font-semibold">
+                      {backupStatus.inSync ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          In Sync
+                        </span>
+                      ) : (
+                        <span className="text-amber-700 dark:text-amber-400">Sync Recommended</span>
+                      )}
+                      {backupStatus.mysql.lastSyncAt && (
+                        <span className="font-mono text-[11px] font-normal text-slate-500">
+                          · {new Date(backupStatus.mysql.lastSyncAt).toLocaleTimeString()}
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="text-slate-600 dark:text-slate-400">
+                      {backupStatus.adminUsers} Admin · {backupStatus.nonAdminUsers} Staff/Other
+                    </span>
+                  )}
+                </div>
               </div>
-              <div>
-                <span className="block text-[11px] font-medium text-slate-500">User Accounts</span>
-                <span className="font-semibold text-slate-800 dark:text-slate-200">
-                  {backupStatus.adminUsers} Admin · {backupStatus.nonAdminUsers} Staff/Other
-                </span>
+
+              {/* MySQL -> JSON Datafile Comparison & Auto-Sync Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs dark:border-blue-900/60 dark:bg-blue-950/30">
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-blue-950 dark:text-blue-100">
+                    MySQL → JSON Datafile Synchronization ({backupStatus.adminUsers} Admin · {backupStatus.nonAdminUsers} Staff)
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                    JSON: {backupStatus.jsonCounts.consumers} consumers, {backupStatus.jsonCounts.readings} readings, {backupStatus.jsonCounts.bills} bills, {backupStatus.jsonCounts.payments} payments
+                    {backupStatus.mysqlCounts && (
+                      <>
+                        {' · '}
+                        MySQL: {backupStatus.mysqlCounts.consumers} consumers, {backupStatus.mysqlCounts.readings} readings, {backupStatus.mysqlCounts.bills} bills, {backupStatus.mysqlCounts.payments} payments
+                      </>
+                    )}
+                  </div>
+                </div>
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    disabled={updatingAutoSync}
+                    checked={backupStatus.autoSyncMysqlToJson}
+                    onChange={(e) => void handleToggleAutoSync(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-800 focus:ring-blue-800"
+                  />
+                  Auto-sync MySQL → JSON
+                </label>
               </div>
             </div>
           )}
 
           <div className="mt-4 flex flex-wrap gap-3">
+            <button
+              type="button"
+              disabled={syncingMysqlToJson}
+              onClick={() => void handleSyncMysqlToJson()}
+              className="flex items-center gap-1.5 rounded-md bg-blue-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-950 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingMysqlToJson ? 'animate-spin' : ''}`} />
+              {syncingMysqlToJson ? 'Syncing MySQL → JSON...' : 'Sync MySQL → JSON Datafile'}
+            </button>
             <button
               type="button"
               onClick={() => void handleExportBackup()}
