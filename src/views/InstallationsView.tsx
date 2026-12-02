@@ -3,7 +3,7 @@ import { Package, Pencil, Plus, Power, PowerOff, RotateCcw, Search, Trash2, User
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { apiRequest } from '../lib/api.ts';
 import { confirmAction, showErrorAlert, showSuccessToast } from '../lib/swal.ts';
-import { formatPeso, hasActionPermission, STANDARD_ZONES } from '../shared/permissions.ts';
+import { formatBillingPeriodMonth, formatPeso, hasActionPermission, STANDARD_ZONES } from '../shared/permissions.ts';
 import type {
   ConsumerRecord,
   DisconnectionRecord,
@@ -19,7 +19,11 @@ import type {
 interface EligibleDisconnectionItem {
   consumer: ConsumerRecord;
   unpaidCount: number;
+  unpaidMonthsCount: number;
+  unpaidMonths: string[];
   maxOverdueDays: number;
+  unpaidBillsTotalCents: number;
+  unpaidInstallationsCents: number;
   totalOwedCents: number;
   meetsThreshold: boolean;
 }
@@ -80,6 +84,10 @@ export const InstallationsView: React.FC<InstallationsViewProps> = ({
 
   const [disconnectTarget, setDisconnectTarget] = useState<EligibleDisconnectionItem | null>(null);
   const [disconnectReason, setDisconnectReason] = useState('');
+  const [candidateSearch, setCandidateSearch] = useState('');
+  const [candidateZoneFilter, setCandidateZoneFilter] = useState('');
+  const [selectedCandidateIds, setSelectedCandidateIds] = useState<string[]>([]);
+  const [imposingBatch, setImposingBatch] = useState(false);
   const [meterPrompt, setMeterPrompt] = useState<{ inst: InstallationRecord; meter: string } | null>(null);
 
   const canCreate = hasActionPermission(user, 'installations', 'create');
@@ -109,6 +117,11 @@ export const InstallationsView: React.FC<InstallationsViewProps> = ({
       setInventoryItems(invData.items || []);
       setSelectedIds((prev) =>
         prev.filter((id) => instData.installations.some((inst) => inst.id === id))
+      );
+      setSelectedCandidateIds((prev) =>
+        prev.filter((id) =>
+          instData.eligibleForDisconnection.some((e) => e.meetsThreshold && e.consumer.id === id)
+        )
       );
     } catch (err) {
       await showErrorAlert(
@@ -479,6 +492,48 @@ export const InstallationsView: React.FC<InstallationsViewProps> = ({
     }
   };
 
+  const disconnectionCandidates = useMemo(
+    () => eligibleList.filter((item) => item.meetsThreshold),
+    [eligibleList]
+  );
+
+  const belowThresholdAccounts = useMemo(
+    () => eligibleList.filter((item) => !item.meetsThreshold),
+    [eligibleList]
+  );
+
+  const filteredCandidates = useMemo(() => {
+    const q = candidateSearch.trim().toLowerCase();
+    return disconnectionCandidates.filter((item) => {
+      if (candidateZoneFilter && item.consumer.purokZone !== candidateZoneFilter) return false;
+      if (!q) return true;
+      const fullName = `${item.consumer.firstName} ${item.consumer.middleName || ''} ${item.consumer.lastName}`.toLowerCase();
+      return (
+        fullName.includes(q) ||
+        item.consumer.accountNumber.toLowerCase().includes(q) ||
+        item.consumer.purokZone.toLowerCase().includes(q)
+      );
+    });
+  }, [disconnectionCandidates, candidateSearch, candidateZoneFilter]);
+
+  const toggleCandidateSelectAll = () => {
+    const visibleIds = filteredCandidates.map((c) => c.consumer.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedCandidateIds.includes(id));
+    if (allSelected) {
+      setSelectedCandidateIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setSelectedCandidateIds(Array.from(new Set([...selectedCandidateIds, ...visibleIds])));
+    }
+  };
+
+  const openSingleDisconnectConfirm = (item: EligibleDisconnectionItem) => {
+    const monthLabels = (item.unpaidMonths || []).map((m) => formatBillingPeriodMonth(m)).join(', ');
+    setDisconnectTarget(item);
+    setDisconnectReason(
+      `${item.unpaidMonthsCount} months unpaid bills${monthLabels ? ` (${monthLabels})` : ''}`
+    );
+  };
+
   const handleDisconnect = async () => {
     if (!disconnectTarget) return;
     try {
@@ -499,6 +554,42 @@ export const InstallationsView: React.FC<InstallationsViewProps> = ({
         'Disconnection Failed',
         err instanceof Error ? err.message : 'Failed to execute disconnection.'
       );
+    }
+  };
+
+  const handleImposeBatchDisconnection = async (useSelectedOnly: boolean) => {
+    const targetIds = useSelectedOnly
+      ? selectedCandidateIds
+      : filteredCandidates.map((c) => c.consumer.id);
+    if (targetIds.length === 0) return;
+
+    const ok = await confirmAction({
+      title: `Impose Disconnection on ${targetIds.length} Candidate(s)?`,
+      text: `This will mark ${targetIds.length} active consumer account(s) with ${settings.disconnectionUnpaidBillsThreshold || 2}+ unpaid billing months as Disconnected. When they pay, a ${formatPeso(settings.reconnectionFeeCents || 20000)} reconnection fee will automatically apply.`,
+      confirmButtonText: `Impose Disconnection (${targetIds.length})`,
+      destructive: true,
+    });
+    if (!ok) return;
+
+    setImposingBatch(true);
+    try {
+      const res = await apiRequest<{ disconnectedCount: number }>('/api/disconnections/impose-candidates', {
+        method: 'POST',
+        body: JSON.stringify({ consumerIds: targetIds }),
+      });
+      setSelectedCandidateIds([]);
+      await load();
+      await showSuccessToast(
+        'Disconnections Imposed',
+        `Marked ${res.disconnectedCount} consumer account(s) as Disconnected.`
+      );
+    } catch (err) {
+      await showErrorAlert(
+        'Batch Disconnection Failed',
+        err instanceof Error ? err.message : 'Failed to impose disconnections.'
+      );
+    } finally {
+      setImposingBatch(false);
     }
   };
 
@@ -539,7 +630,7 @@ export const InstallationsView: React.FC<InstallationsViewProps> = ({
             Installations, Disconnections &amp; Reconnections
           </h2>
           <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-            Manage new connection pipelines, overdue disconnection thresholds ({settings.disconnectionUnpaidBillsThreshold} bills / {settings.disconnectionOverdueDaysThreshold} days), and reconnection clearances
+            Manage new connection pipelines, disconnection candidates ({settings.disconnectionUnpaidBillsThreshold || 2}+ months unpaid bills), and reconnection clearances
           </p>
         </div>
 
@@ -600,7 +691,7 @@ export const InstallationsView: React.FC<InstallationsViewProps> = ({
               : 'text-slate-600 dark:text-slate-400'
           }`}
         >
-          Disconnection Queue ({eligibleList.filter((e) => e.meetsThreshold).length})
+          Disconnection Candidates ({disconnectionCandidates.length})
         </button>
         <button
           type="button"
@@ -753,68 +844,232 @@ export const InstallationsView: React.FC<InstallationsViewProps> = ({
       {/* Disconnections Tab */}
       {tab === 'disconnections' && (
         <div className="space-y-6">
+          {/* Primary List: Disconnection Candidates (2+ Months Unpaid Bills) */}
           <div className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-            <div className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-              <h3 className="font-display text-sm font-semibold">
-                Accounts with Unpaid Bills &amp; Disconnection Eligibility
-              </h3>
+            <div className="border-b border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Disconnection Candidates ({filteredCandidates.length})
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    Basis of disconnection: active consumers with {settings.disconnectionUnpaidBillsThreshold || 2} or more unpaid billing months.
+                    Disconnected accounts automatically incur a {formatPeso(settings.reconnectionFeeCents || 20000)} fee upon payment.
+                  </p>
+                </div>
+
+                {canUpdate && filteredCandidates.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {selectedCandidateIds.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={imposingBatch}
+                        onClick={() => void handleImposeBatchDisconnection(true)}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-red-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-800 disabled:opacity-50"
+                      >
+                        <PowerOff className="h-3.5 w-3.5" />
+                        Impose Selected ({selectedCandidateIds.length})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={imposingBatch}
+                      onClick={() => void handleImposeBatchDisconnection(false)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-800 hover:bg-red-100 disabled:opacity-50 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                    >
+                      <PowerOff className="h-3.5 w-3.5" />
+                      Impose Disconnection on All ({filteredCandidates.length})
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-3 grid gap-3 sm:grid-cols-12">
+                <div className="sm:col-span-7">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      type="text"
+                      value={candidateSearch}
+                      onChange={(e) => setCandidateSearch(e.target.value)}
+                      placeholder="Search candidate name, account #, or zone..."
+                      className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                </div>
+                <div className="sm:col-span-5">
+                  <select
+                    value={candidateZoneFilter}
+                    onChange={(e) => setCandidateZoneFilter(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  >
+                    <option value="">All Zones ({zones.length})</option>
+                    {zones.map((z) => (
+                      <option key={z} value={z}>
+                        {z}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
             </div>
+
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                    {canUpdate && (
+                      <th className="w-10 px-4 py-3">
+                        <input
+                          type="checkbox"
+                          checked={
+                            filteredCandidates.length > 0 &&
+                            filteredCandidates.every((c) => selectedCandidateIds.includes(c.consumer.id))
+                          }
+                          onChange={toggleCandidateSelectAll}
+                          aria-label="Select all disconnection candidates"
+                          className="rounded border-slate-300"
+                        />
+                      </th>
+                    )}
                     <th className="px-4 py-3 font-semibold">Account #</th>
-                    <th className="px-4 py-3 font-semibold">Consumer</th>
-                    <th className="px-4 py-3 text-right font-semibold">Unpaid Bills</th>
-                    <th className="px-4 py-3 text-right font-semibold">Max Overdue Days</th>
-                    <th className="px-4 py-3 text-right font-semibold">Total Owed</th>
-                    <th className="px-4 py-3 font-semibold">Eligibility</th>
+                    <th className="px-4 py-3 font-semibold">Consumer &amp; Zone</th>
+                    <th className="px-4 py-3 font-semibold">Unpaid Months</th>
+                    <th className="px-4 py-3 text-right font-semibold">Water Bills</th>
+                    <th className="px-4 py-3 text-right font-semibold">Installations</th>
+                    <th className="px-4 py-3 text-right font-semibold">Total Payable</th>
                     <th className="px-4 py-3 text-right font-semibold">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {eligibleList.map((item) => (
-                    <tr key={item.consumer.id}>
-                      <td className="px-4 py-3 font-mono font-medium">{item.consumer.accountNumber}</td>
-                      <td className="px-4 py-3">
-                        {item.consumer.firstName} {item.consumer.lastName}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums">{item.unpaidCount}</td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums">
-                        {item.maxOverdueDays} days
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums">
-                        {formatPeso(item.totalOwedCents)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={
-                            item.meetsThreshold
-                              ? 'font-semibold text-red-700 dark:text-red-400'
-                              : 'text-slate-500'
-                          }
-                        >
-                          {item.meetsThreshold ? 'Eligible for Disconnection' : 'Below Threshold'}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {canUpdate && (
-                          <button
-                            type="button"
-                            onClick={() => setDisconnectTarget(item)}
-                            className="inline-flex items-center gap-1 text-red-700 hover:underline dark:text-red-400"
-                          >
-                            <PowerOff className="h-3.5 w-3.5" />
-                            Disconnect
-                          </button>
-                        )}
+                  {filteredCandidates.length === 0 ? (
+                    <tr>
+                      <td colSpan={canUpdate ? 8 : 7} className="px-4 py-8 text-center text-slate-500">
+                        No disconnection candidates currently meet the {settings.disconnectionUnpaidBillsThreshold || 2}-month unpaid bills basis.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    filteredCandidates.map((item) => {
+                      const isChecked = selectedCandidateIds.includes(item.consumer.id);
+                      const monthList = (item.unpaidMonths || [])
+                        .map((m) => formatBillingPeriodMonth(m))
+                        .join(', ');
+                      return (
+                        <tr key={item.consumer.id} className={isChecked ? 'bg-red-50/40 dark:bg-red-950/20' : ''}>
+                          {canUpdate && (
+                            <td className="px-4 py-3">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() =>
+                                  setSelectedCandidateIds((prev) =>
+                                    prev.includes(item.consumer.id)
+                                      ? prev.filter((id) => id !== item.consumer.id)
+                                      : [...prev, item.consumer.id]
+                                  )
+                                }
+                                aria-label={`Select ${item.consumer.accountNumber}`}
+                                className="rounded border-slate-300"
+                              />
+                            </td>
+                          )}
+                          <td className="px-4 py-3 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                            {item.consumer.accountNumber}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="font-medium text-slate-900 dark:text-slate-100">
+                              {item.consumer.firstName} {item.consumer.middleName ? `${item.consumer.middleName} ` : ''}
+                              {item.consumer.lastName}
+                            </div>
+                            <div className="text-[11px] text-slate-500">{item.consumer.purokZone}</div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="font-mono font-bold text-red-700 dark:text-red-400">
+                              {item.unpaidMonthsCount} month{item.unpaidMonthsCount === 1 ? '' : 's'}
+                            </div>
+                            {monthList && (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">{monthList}</div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">
+                            {formatPeso(item.unpaidBillsTotalCents ?? item.totalOwedCents)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                            {formatPeso(item.unpaidInstallationsCents ?? 0)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-bold tabular-nums text-red-700 dark:text-red-400">
+                            {formatPeso(item.totalOwedCents)}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            {canUpdate && (
+                              <button
+                                type="button"
+                                onClick={() => openSingleDisconnectConfirm(item)}
+                                className="inline-flex items-center gap-1 rounded bg-red-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-red-800"
+                              >
+                                <PowerOff className="h-3 w-3" />
+                                Impose Disconnection
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>
           </div>
+
+          {/* Accounts with 1 Unpaid Month (Below 2-Month Disconnection Basis) */}
+          {belowThresholdAccounts.length > 0 && (
+            <div className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+              <div className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                <h3 className="font-display text-sm font-semibold">
+                  Accounts Below Disconnection Basis ({belowThresholdAccounts.length})
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Active consumers with 1 unpaid month (monitoring only — disconnection requires {settings.disconnectionUnpaidBillsThreshold || 2} unpaid months).
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                      <th className="px-4 py-2.5 font-semibold">Account #</th>
+                      <th className="px-4 py-2.5 font-semibold">Consumer &amp; Zone</th>
+                      <th className="px-4 py-2.5 font-semibold">Unpaid Months</th>
+                      <th className="px-4 py-2.5 text-right font-semibold">Total Payable</th>
+                      <th className="px-4 py-2.5 font-semibold">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {belowThresholdAccounts.map((item) => (
+                      <tr key={item.consumer.id}>
+                        <td className="px-4 py-2.5 font-mono font-medium">{item.consumer.accountNumber}</td>
+                        <td className="px-4 py-2.5">
+                          {item.consumer.firstName} {item.consumer.lastName} ·{' '}
+                          <span className="text-slate-500">{item.consumer.purokZone}</span>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span className="font-mono font-medium">
+                            {item.unpaidMonthsCount} month
+                          </span>{' '}
+                          <span className="text-slate-500">
+                            ({(item.unpaidMonths || []).map((m) => formatBillingPeriodMonth(m)).join(', ')})
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono font-semibold tabular-nums">
+                          {formatPeso(item.totalOwedCents)}
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-500">Below 2-Month Basis</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           <div className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
             <div className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
@@ -829,24 +1084,36 @@ export const InstallationsView: React.FC<InstallationsViewProps> = ({
                     <th className="px-4 py-3 font-semibold">Date</th>
                     <th className="px-4 py-3 font-semibold">Account #</th>
                     <th className="px-4 py-3 font-semibold">Consumer</th>
-                    <th className="px-4 py-3 text-right font-semibold">Overdue Amount</th>
+                    <th className="px-4 py-3 font-semibold">Unpaid Months</th>
+                    <th className="px-4 py-3 text-right font-semibold">Payable at Disconnect</th>
                     <th className="px-4 py-3 font-semibold">Reason &amp; Personnel</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {disconnections.map((d) => (
-                    <tr key={d.id}>
-                      <td className="px-4 py-3 font-mono">{d.disconnectionDate}</td>
-                      <td className="px-4 py-3 font-mono">{d.accountNumber}</td>
-                      <td className="px-4 py-3 font-medium">{d.consumerName}</td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums">
-                        {formatPeso(d.overdueAmountCents)}
-                      </td>
-                      <td className="px-4 py-3 text-slate-600 dark:text-slate-400">
-                        {d.reason} · {d.responsiblePersonnel}
+                  {disconnections.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                        No disconnection records yet.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    disconnections.map((d) => (
+                      <tr key={d.id}>
+                        <td className="px-4 py-3 font-mono">{d.disconnectionDate}</td>
+                        <td className="px-4 py-3 font-mono">{d.accountNumber}</td>
+                        <td className="px-4 py-3 font-medium">{d.consumerName}</td>
+                        <td className="px-4 py-3 font-mono">
+                          {d.unpaidMonthsCount ? `${d.unpaidMonthsCount} mo(s)` : '—'}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums">
+                          {formatPeso(d.overdueAmountCents)}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600 dark:text-slate-400">
+                          {d.reason} · {d.responsiblePersonnel}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -859,7 +1126,12 @@ export const InstallationsView: React.FC<InstallationsViewProps> = ({
         <div className="space-y-6">
           {canUpdate && disconnectedConsumers.length > 0 && (
             <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-              <h3 className="font-display text-sm font-semibold">Disconnected Consumers</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold">Disconnected Consumers</h3>
+                <span className="text-xs text-slate-500">
+                  {formatPeso(settings.reconnectionFeeCents || 20000)} reconnection fee is automatically added when paying.
+                </span>
+              </div>
               <div className="mt-3 flex flex-wrap gap-3">
                 {disconnectedConsumers.map((c) => {
                   const hasOrder = reconnections.some(

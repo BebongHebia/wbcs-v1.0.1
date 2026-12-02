@@ -17,6 +17,9 @@ interface EnrichedConsumer extends ConsumerRecord {
   outstandingBillCents: number;
   unpaidInstallationsCents: number;
   unpaidReconnectionCents?: number;
+  unpaidMonthsCount?: number;
+  unpaidMonths?: string[];
+  isDisconnectionCandidate?: boolean;
   totalPayableCents: number;
 }
 
@@ -141,11 +144,14 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
   }, [payments, selectedConsumerId, receiptSearch]);
 
   const cashChangeSummary = useMemo(() => {
+    const reconnectionFeeDueCents =
+      includeReconnection && selectedConsumer ? selectedConsumer.unpaidReconnectionCents || 0 : 0;
     const baseDueCents = targetBill
-      ? targetBill.remainingBalanceCents
+      ? targetBill.remainingBalanceCents + reconnectionFeeDueCents
       : selectedConsumer
       ? selectedConsumer.outstandingBillCents +
-        (includeInstallations ? selectedConsumer.unpaidInstallationsCents : 0)
+        (includeInstallations ? selectedConsumer.unpaidInstallationsCents : 0) +
+        reconnectionFeeDueCents
       : 0;
     const hasTenderedInput =
       method === 'Cash' &&
@@ -163,20 +169,32 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
     const cashTenderedCents = hasTenderedInput ? parsedTenderedCents : paymentAmountCents;
     const diffCents = cashTenderedCents - paymentAmountCents;
     return {
+      reconnectionFeeDueCents,
       paymentAmountCents,
       hasTenderedInput,
       cashTenderedCents,
       changeCents: Math.max(0, diffCents),
       shortfallCents: diffCents < 0 ? Math.abs(diffCents) : 0,
     };
-  }, [targetBill, selectedConsumer, includeInstallations, allowAdvanceCredit, cashTenderedPesos, method]);
+  }, [
+    targetBill,
+    selectedConsumer,
+    includeInstallations,
+    includeReconnection,
+    allowAdvanceCredit,
+    cashTenderedPesos,
+    method,
+  ]);
 
   const openPaymentModal = (billForTarget?: BillRecord | null) => {
     if (!selectedConsumer) return;
     setTargetBill(billForTarget || null);
+    const hasReconnectionDue =
+      selectedConsumer.accountStatus === 'Disconnected' ||
+      (selectedConsumer.unpaidReconnectionCents || 0) > 0;
     if (billForTarget) {
       setIncludeInstallations(false);
-      setIncludeReconnection(false);
+      setIncludeReconnection(hasReconnectionDue);
     } else {
       setIncludeInstallations(true);
       setIncludeReconnection(true);
@@ -387,8 +405,20 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
                         {c.accountNumber}
                       </td>
                       <td className="px-4 py-2 font-medium text-slate-900 dark:text-slate-100">
-                        {c.firstName} {c.middleName ? `${c.middleName} ` : ''}
-                        {c.lastName}
+                        <div>
+                          {c.firstName} {c.middleName ? `${c.middleName} ` : ''}
+                          {c.lastName}
+                        </div>
+                        {c.accountStatus === 'Disconnected' && (
+                          <div className="text-[11px] font-semibold text-red-700 dark:text-red-400">
+                            Disconnected (+{formatPeso(c.unpaidReconnectionCents || settings.reconnectionFeeCents || 20000)} fee)
+                          </div>
+                        )}
+                        {c.isDisconnectionCandidate && (
+                          <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                            Disconnection Candidate ({c.unpaidMonthsCount} unpaid mos)
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-2">{c.purokZone}</td>
                       <td className="px-4 py-2">{c.consumerType}</td>
@@ -476,7 +506,17 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
               )}
             </div>
 
-            <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {selectedConsumer.accountStatus === 'Disconnected' && (selectedConsumer.unpaidReconnectionCents || 0) > 0 && (
+              <div className="mt-3 rounded-md border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200">
+                <span className="font-semibold">Disconnected Account Detected:</span> A reconnection fee of{' '}
+                <span className="font-mono font-bold">
+                  {formatPeso(selectedConsumer.unpaidReconnectionCents || settings.reconnectionFeeCents || 20000)}
+                </span>{' '}
+                is automatically added to this consumer&apos;s total payable.
+              </div>
+            )}
+
+            <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
               <div>
                 <div className="text-xs text-slate-500">Outstanding Water Bills ({selectedConsumerOpenBillsCount})</div>
                 <div className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100">
@@ -487,6 +527,18 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
                 <div className="text-xs text-slate-500">Unpaid Installation Fees</div>
                 <div className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100">
                   {formatPeso(selectedConsumer.unpaidInstallationsCents)}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-500">Reconnection Fee</div>
+                <div
+                  className={`mt-1 font-mono text-lg font-bold tabular-nums ${
+                    (selectedConsumer.unpaidReconnectionCents || 0) > 0
+                      ? 'text-red-700 dark:text-red-400'
+                      : 'text-slate-900 dark:text-slate-100'
+                  }`}
+                >
+                  {formatPeso(selectedConsumer.unpaidReconnectionCents || 0)}
                 </div>
               </div>
               <div>
@@ -780,9 +832,20 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
                 </div>
               ) : (
                 <div className="mt-1 flex justify-between">
-                  <span className="text-slate-500">Total Account Payable:</span>
-                  <span className="font-mono font-bold tabular-nums text-red-700 dark:text-red-400">
-                    {formatPeso(cashChangeSummary.paymentAmountCents)}
+                  <span className="text-slate-500">Unpaid Bills &amp; Fees:</span>
+                  <span className="font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200">
+                    {formatPeso(
+                      selectedConsumer.outstandingBillCents +
+                        (includeInstallations ? selectedConsumer.unpaidInstallationsCents : 0)
+                    )}
+                  </span>
+                </div>
+              )}
+              {cashChangeSummary.reconnectionFeeDueCents > 0 && (
+                <div className="mt-1 flex justify-between text-red-700 dark:text-red-400">
+                  <span className="font-medium">Disconnected Account Fee (+):</span>
+                  <span className="font-mono font-semibold tabular-nums">
+                    {formatPeso(cashChangeSummary.reconnectionFeeDueCents)}
                   </span>
                 </div>
               )}

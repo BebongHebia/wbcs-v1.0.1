@@ -24,6 +24,9 @@ import type {
 interface EnrichedConsumer extends ConsumerRecord {
   outstandingBillCents: number;
   unpaidInstallationsCents: number;
+  unpaidReconnectionCents?: number;
+  unpaidMonthsCount?: number;
+  isDisconnectionCandidate?: boolean;
   totalPayableCents: number;
   latestMeterReading: number;
   hasTransactionHistory?: boolean;
@@ -559,7 +562,12 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
                         {c.latestMeterReading} m³
                       </td>
                       <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                        {formatPeso(c.totalPayableCents)}
+                        <div>{formatPeso(c.totalPayableCents)}</div>
+                        {c.accountStatus === 'Disconnected' && (c.unpaidReconnectionCents || 0) > 0 && (
+                          <div className="text-[11px] font-normal text-red-700 dark:text-red-400">
+                            incl. {formatPeso(c.unpaidReconnectionCents || 0)} fee
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <span
@@ -573,6 +581,11 @@ export const ConsumersView: React.FC<ConsumersViewProps> = ({
                         >
                           {c.isArchived ? `${c.accountStatus} (Archived)` : c.accountStatus}
                         </span>
+                        {c.isDisconnectionCandidate && (
+                          <div className="mt-0.5 text-[11px] font-medium text-red-700 dark:text-red-400">
+                            Disconnection Candidate ({c.unpaidMonthsCount} mos)
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="flex items-center justify-end gap-2.5">

@@ -90,7 +90,7 @@ export function defaultSettings(): SystemSettings {
     penaltyFrequency: 'once',
     penaltyGracePeriodDays: 5,
     maxPenaltyCents: 50000, // ₱500.00 cap
-    reconnectionFeeCents: 10000, // ₱100.00
+    reconnectionFeeCents: 20000, // ₱200.00
     standardInstallationFeeCents: 150000, // ₱1,500.00
     disconnectionOverdueDaysThreshold: 30,
     disconnectionUnpaidBillsThreshold: 2,

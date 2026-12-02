@@ -38,11 +38,13 @@ import type {
   BillRecord,
   ComplaintRecord,
   ConsumerRecord,
+  DisconnectionRecord,
   EmployeeRecord,
   EmployeeRoleConfig,
   InstallationLineItem,
   InstallationRecord,
   InventoryItem,
+  ReconnectionRecord,
   MeterReadingRecord,
   ModuleId,
   OperationalTask,
@@ -208,6 +210,81 @@ function consumerHasHistory(consumerId: string): boolean {
     store.db.payments.some((p) => p.consumerId === consumerId) ||
     store.db.meterReadings.some((r) => r.consumerId === consumerId)
   );
+}
+
+function getConsumerUnpaidBillingSummary(consumerId: string) {
+  const unpaidBills = store.db.bills
+    .filter((b) => b.consumerId === consumerId && b.status !== 'Cancelled' && b.remainingBalanceCents > 0)
+    .sort((a, b) => a.billingPeriod.localeCompare(b.billingPeriod));
+  const unpaidMonths = Array.from(new Set(unpaidBills.map((b) => b.billingPeriod))).sort();
+  const unpaidMonthsCount = unpaidMonths.length;
+  const unpaidBillsTotalCents = unpaidBills.reduce((acc, b) => acc + b.remainingBalanceCents, 0);
+  const unpaidInstallationsCents = store.db.installations
+    .filter((i) => i.consumerId === consumerId && i.status !== 'Cancelled')
+    .reduce(
+      (acc, i) => acc + Math.max(0, i.installationFeeCents + i.additionalChargesCents - i.amountPaidCents),
+      0
+    );
+  const totalPayableCents = unpaidBillsTotalCents + unpaidInstallationsCents;
+  return {
+    unpaidBills,
+    unpaidMonths,
+    unpaidMonthsCount,
+    unpaidBillsTotalCents,
+    unpaidInstallationsCents,
+    totalPayableCents,
+  };
+}
+
+function getConsumerUnpaidReconnectionCents(consumer: ConsumerRecord): number {
+  const feeCents = store.db.settings.reconnectionFeeCents || 20000;
+  const activeReconnections = store.db.reconnections.filter(
+    (r) => r.consumerId === consumer.id && r.status !== 'Completed'
+  );
+  if (activeReconnections.length > 0) {
+    return activeReconnections.reduce(
+      (acc, r) => acc + Math.max(0, r.reconnectionFeeCents + r.otherChargesCents - r.amountPaidCents),
+      0
+    );
+  }
+  return consumer.accountStatus === 'Disconnected' ? feeCents : 0;
+}
+
+function maybeFlagDisconnectionCandidate(consumer: ConsumerRecord): void {
+  if (consumer.isArchived || consumer.accountStatus !== 'Active') return;
+  const unpaidThreshold = store.db.settings.disconnectionUnpaidBillsThreshold || 2;
+  const summary = getConsumerUnpaidBillingSummary(consumer.id);
+  if (summary.unpaidMonthsCount < unpaidThreshold) return;
+
+  const existingTask = store.db.tasks.some(
+    (t) =>
+      t.consumerId === consumer.id &&
+      t.sourceType === 'disconnection' &&
+      t.status !== 'Completed'
+  );
+  const consumerName = `${consumer.firstName} ${consumer.lastName}`.trim();
+  if (!existingTask) {
+    createAutomatedTask({
+      title: `Disconnection Candidate — ${consumerName}`,
+      description: `${consumer.accountNumber} has ${summary.unpaidMonthsCount} unpaid months (${summary.unpaidMonths.join(', ')}) totaling ${formatPeso(summary.totalPayableCents)}. Eligible for service disconnection.`,
+      sourceType: 'disconnection',
+      linkedModule: 'installations',
+      linkedReference: consumer.accountNumber,
+      consumerId: consumer.id,
+      consumerName,
+      assignedRole: 'Manager',
+      priority: 'High',
+      dueDate: new Date().toISOString().slice(0, 10),
+    });
+  }
+
+  store.addNotification({
+    title: 'Disconnection Candidate Flagged',
+    message: `${consumer.accountNumber} (${consumerName}) now has ${summary.unpaidMonthsCount} unpaid billing months (${formatPeso(summary.totalPayableCents)} total payable) and is eligible for disconnection.`,
+    category: 'disconnection',
+    targetModule: 'installations',
+    targetRoles: ['Admin', 'Manager', 'Office Clerk', 'Teller'],
+  });
 }
 
 async function startServer() {
@@ -859,20 +936,12 @@ async function startServer() {
     if (type) list = list.filter((c) => c.consumerType === type);
     if (zone) list = list.filter((c) => c.purokZone === zone);
 
+    const unpaidThreshold = store.db.settings.disconnectionUnpaidBillsThreshold || 2;
     const enriched = list.map((c) => {
-      const unpaidBills = store.db.bills.filter(
-        (b) => b.consumerId === c.id && b.status !== 'Cancelled' && b.remainingBalanceCents > 0
-      );
-      const outstandingBillCents = unpaidBills.reduce((acc, b) => acc + b.remainingBalanceCents, 0);
-      const unpaidInstallationsCents = store.db.installations
-        .filter((i) => i.consumerId === c.id && i.status !== 'Cancelled')
-        .reduce(
-          (acc, i) => acc + Math.max(0, i.installationFeeCents + i.additionalChargesCents - i.amountPaidCents),
-          0
-        );
-      const unpaidReconnectionCents = store.db.reconnections
-        .filter((r) => r.consumerId === c.id && r.status !== 'Completed')
-        .reduce((acc, r) => acc + Math.max(0, r.reconnectionFeeCents + r.otherChargesCents - Math.max(0, r.amountPaidCents - (r.unpaidBillsCents + r.penaltiesCents))), 0);
+      const summary = getConsumerUnpaidBillingSummary(c.id);
+      const outstandingBillCents = summary.unpaidBillsTotalCents;
+      const unpaidInstallationsCents = summary.unpaidInstallationsCents;
+      const unpaidReconnectionCents = getConsumerUnpaidReconnectionCents(c);
 
       const latestReading = store.db.meterReadings
         .filter((r) => r.consumerId === c.id)
@@ -883,7 +952,11 @@ async function startServer() {
         outstandingBillCents,
         unpaidInstallationsCents,
         unpaidReconnectionCents,
-        totalPayableCents: outstandingBillCents + unpaidInstallationsCents,
+        unpaidMonthsCount: summary.unpaidMonthsCount,
+        unpaidMonths: summary.unpaidMonths,
+        isDisconnectionCandidate:
+          !c.isArchived && c.accountStatus === 'Active' && summary.unpaidMonthsCount >= unpaidThreshold,
+        totalPayableCents: outstandingBillCents + unpaidInstallationsCents + unpaidReconnectionCents,
         latestMeterReading: latestReading?.presentReading ?? 0,
         hasTransactionHistory: consumerHasHistory(c.id),
       };
@@ -1446,6 +1519,8 @@ async function startServer() {
       newValue: `${prev}->${pres} (${consumption} m³), ${formatPeso(totalAmountDueCents)}`,
     });
 
+    maybeFlagDisconnectionCandidate(consumer);
+
     store.save();
     broadcastChange('bills', `Generated bill ${bill.billNumber} (${consumption} m³)`, req.authUser);
     res.status(201).json({ reading, bill, isAbnormal });
@@ -1988,16 +2063,80 @@ async function startServer() {
         )
       : [];
 
-    const pendingReconnections = includeReconnection
-      ? store.db.reconnections.filter((r) => r.consumerId === consumer.id && r.status === 'Pending Payment')
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const shouldIncludeReconnection =
+      includeReconnection || consumer.accountStatus === 'Disconnected';
+
+    let pendingReconnections = shouldIncludeReconnection
+      ? store.db.reconnections.filter(
+          (r) =>
+            r.consumerId === consumer.id &&
+            r.status !== 'Completed' &&
+            r.reconnectionFeeCents + r.otherChargesCents - r.amountPaidCents > 0
+        )
       : [];
+
+    // Automatically detect Disconnected consumer with no active reconnection fee record yet and add ₱200.00 fee
+    if (
+      shouldIncludeReconnection &&
+      consumer.accountStatus === 'Disconnected' &&
+      !store.db.reconnections.some((r) => r.consumerId === consumer.id && r.status !== 'Completed')
+    ) {
+      const unpaidBillsForRec = store.db.bills.filter(
+        (b) => b.consumerId === consumer.id && b.status !== 'Cancelled' && b.remainingBalanceCents > 0
+      );
+      const penaltiesCents = unpaidBillsForRec.reduce((acc, b) => acc + b.penaltyCents, 0);
+      const unpaidBillsCents = unpaidBillsForRec.reduce(
+        (acc, b) => acc + Math.max(0, b.remainingBalanceCents - b.penaltyCents),
+        0
+      );
+      const reconnectionFeeCents = store.db.settings.reconnectionFeeCents || 20000;
+      const autoRec: ReconnectionRecord = {
+        id: `rec-${crypto.randomUUID().slice(0, 8)}`,
+        consumerId: consumer.id,
+        accountNumber: consumer.accountNumber,
+        consumerName: `${consumer.firstName} ${consumer.lastName}`,
+        unpaidBillsCents,
+        penaltiesCents,
+        reconnectionFeeCents,
+        otherChargesCents: 0,
+        totalPayableCents: unpaidBillsCents + penaltiesCents + reconnectionFeeCents,
+        amountPaidCents: 0,
+        status: 'Pending Payment',
+        createdAt: new Date().toISOString(),
+      };
+      store.db.reconnections.unshift(autoRec);
+      store.appendLedgerEntry({
+        consumerId: consumer.id,
+        date: todayStr,
+        type: 'Reconnection Fee',
+        description: `Disconnected account reconnection fee (${consumer.accountNumber})`,
+        sourceReference: autoRec.id,
+        debitCents: reconnectionFeeCents,
+        creditCents: 0,
+      });
+      store.db.accountingEntries.unshift({
+        id: `acc-${crypto.randomUUID().slice(0, 8)}`,
+        date: todayStr,
+        category: 'Reconnection Income',
+        referenceNumber: autoRec.id,
+        consumerName: autoRec.consumerName,
+        amountCents: reconnectionFeeCents,
+        direction: 'debit',
+        notes: 'Automatic reconnection fee assessed for disconnected consumer payment',
+      });
+      pendingReconnections = [autoRec];
+    }
 
     const totalBillsOwed = selectedBills.reduce((acc, b) => acc + b.remainingBalanceCents, 0);
     const totalInstOwed = pendingInstallations.reduce(
       (acc, i) => acc + (i.installationFeeCents + i.additionalChargesCents - i.amountPaidCents),
       0
     );
-    const totalRecFeeOwed = pendingReconnections.reduce((acc, r) => acc + r.reconnectionFeeCents + r.otherChargesCents, 0);
+    const totalRecFeeOwed = pendingReconnections.reduce(
+      (acc, r) => acc + Math.max(0, r.reconnectionFeeCents + r.otherChargesCents - r.amountPaidCents),
+      0
+    );
     const totalOutstanding = totalBillsOwed + totalInstOwed + totalRecFeeOwed;
 
     if (totalOutstanding === 0 && !(allowAdvanceCredit && store.db.settings.allowAdvancePaymentCredit)) {
@@ -2022,7 +2161,6 @@ async function startServer() {
 
     let remainingPayment = amountCents;
     const allocations: PaymentAllocationItem[] = [];
-    const todayStr = new Date().toISOString().slice(0, 10);
 
     for (const bill of selectedBills) {
       if (remainingPayment <= 0) break;
@@ -2065,21 +2203,39 @@ async function startServer() {
 
     for (const rec of pendingReconnections) {
       if (remainingPayment <= 0) break;
-      const recOwed = rec.reconnectionFeeCents + rec.otherChargesCents;
+      const recOwed = Math.max(0, rec.reconnectionFeeCents + rec.otherChargesCents - rec.amountPaidCents);
+      if (recOwed <= 0) continue;
       const apply = Math.min(remainingPayment, recOwed);
       rec.amountPaidCents += apply;
       remainingPayment -= apply;
       allocations.push({
         targetType: 'reconnection',
         targetId: rec.id,
-        label: `Reconnection Fee (${rec.accountNumber})`,
+        label: `Reconnection / Disconnected Fee (${rec.accountNumber})`,
         amountCents: apply,
       });
       // Check if all consumer bills + reconnection fee are now cleared
       const remainingConsumerBills = store.db.bills
         .filter((b) => b.consumerId === consumer.id && b.status !== 'Cancelled')
         .reduce((acc, b) => acc + b.remainingBalanceCents, 0);
-      if (remainingConsumerBills === 0 && apply >= recOwed) {
+      if (
+        remainingConsumerBills === 0 &&
+        rec.amountPaidCents >= rec.reconnectionFeeCents + rec.otherChargesCents
+      ) {
+        rec.status = 'Cleared';
+      }
+    }
+
+    const remainingConsumerBillsAfter = store.db.bills
+      .filter((b) => b.consumerId === consumer.id && b.status !== 'Cancelled')
+      .reduce((acc, b) => acc + b.remainingBalanceCents, 0);
+    for (const rec of store.db.reconnections) {
+      if (
+        rec.consumerId === consumer.id &&
+        rec.status === 'Pending Payment' &&
+        remainingConsumerBillsAfter === 0 &&
+        rec.amountPaidCents >= rec.reconnectionFeeCents + rec.otherChargesCents
+      ) {
         rec.status = 'Cleared';
       }
     }
@@ -2106,9 +2262,10 @@ async function startServer() {
     }
 
     const receiptNumber = store.nextReceiptNumber();
-    const newConsumerBalance = store.db.bills
+    const remainingBillBalance = store.db.bills
       .filter((b) => b.consumerId === consumer.id && b.status !== 'Cancelled')
       .reduce((acc, b) => acc + b.remainingBalanceCents, 0);
+    const newConsumerBalance = remainingBillBalance + getConsumerUnpaidReconnectionCents(consumer);
 
     const payment: PaymentRecord = {
       id: `pay-${crypto.randomUUID().slice(0, 8)}`,
@@ -2220,6 +2377,12 @@ async function startServer() {
       } else if (alloc.targetType === 'installation') {
         const inst = store.db.installations.find((i) => i.id === alloc.targetId);
         if (inst) inst.amountPaidCents = Math.max(0, inst.amountPaidCents - alloc.amountCents);
+      } else if (alloc.targetType === 'reconnection') {
+        const rec = store.db.reconnections.find((r) => r.id === alloc.targetId);
+        if (rec) {
+          rec.amountPaidCents = Math.max(0, rec.amountPaidCents - alloc.amountCents);
+          if (rec.status === 'Cleared') rec.status = 'Pending Payment';
+        }
       }
     }
 
@@ -2264,30 +2427,36 @@ async function startServer() {
 
   // --- INSTALLATIONS, DISCONNECTIONS & RECONNECTIONS (Section 8 & 9) ---
   app.get('/api/installations', requireAuth, requirePermission('installations', 'read'), (_req, res) => {
-    const overdueDays = store.db.settings.disconnectionOverdueDaysThreshold;
-    const unpaidThreshold = store.db.settings.disconnectionUnpaidBillsThreshold;
+    const unpaidThreshold = store.db.settings.disconnectionUnpaidBillsThreshold || 2;
     const now = Date.now();
 
     const eligibleForDisconnection = store.db.consumers
       .filter((c) => !c.isArchived && c.accountStatus === 'Active')
       .map((c) => {
-        const unpaidBills = store.db.bills.filter(
-          (b) => b.consumerId === c.id && b.status !== 'Cancelled' && b.remainingBalanceCents > 0
-        );
-        const maxOverdueDays = unpaidBills.reduce((maxD, b) => {
+        const summary = getConsumerUnpaidBillingSummary(c.id);
+        const maxOverdueDays = summary.unpaidBills.reduce((maxD, b) => {
           const diff = Math.floor((now - new Date(b.dueDate).getTime()) / (1000 * 60 * 60 * 24));
           return Math.max(maxD, diff);
         }, 0);
-        const totalOwedCents = unpaidBills.reduce((acc, b) => acc + b.remainingBalanceCents, 0);
+        const meetsThreshold = summary.unpaidMonthsCount >= unpaidThreshold;
         return {
           consumer: c,
-          unpaidCount: unpaidBills.length,
+          unpaidCount: summary.unpaidBills.length,
+          unpaidMonthsCount: summary.unpaidMonthsCount,
+          unpaidMonths: summary.unpaidMonths,
           maxOverdueDays,
-          totalOwedCents,
-          meetsThreshold: unpaidBills.length >= unpaidThreshold || maxOverdueDays >= overdueDays,
+          unpaidBillsTotalCents: summary.unpaidBillsTotalCents,
+          unpaidInstallationsCents: summary.unpaidInstallationsCents,
+          totalOwedCents: summary.totalPayableCents,
+          meetsThreshold,
         };
       })
-      .filter((item) => item.unpaidCount > 0);
+      .filter((item) => item.unpaidMonthsCount > 0)
+      .sort((a, b) => {
+        if (a.meetsThreshold !== b.meetsThreshold) return a.meetsThreshold ? -1 : 1;
+        if (b.unpaidMonthsCount !== a.unpaidMonthsCount) return b.unpaidMonthsCount - a.unpaidMonthsCount;
+        return b.totalOwedCents - a.totalOwedCents;
+      });
 
     res.json({
       installations: store.db.installations,
@@ -3018,29 +3187,44 @@ async function startServer() {
       return;
     }
 
-    const unpaidBills = store.db.bills.filter(
-      (b) => b.consumerId === consumer.id && b.status !== 'Cancelled' && b.remainingBalanceCents > 0
-    );
-    const overdueAmountCents = unpaidBills.reduce((acc, b) => acc + b.remainingBalanceCents, 0);
+    const unpaidThreshold = store.db.settings.disconnectionUnpaidBillsThreshold || 2;
+    const summary = getConsumerUnpaidBillingSummary(consumer.id);
+    if (summary.unpaidMonthsCount < unpaidThreshold) {
+      res.status(400).json({
+        error: `Disconnection basis not met: ${consumer.accountNumber} has ${summary.unpaidMonthsCount} unpaid billing month(s), but at least ${unpaidThreshold} unpaid months are required.`,
+      });
+      return;
+    }
+
+    const overdueAmountCents = summary.totalPayableCents;
     const todayStr = new Date().toISOString().slice(0, 10);
 
     consumer.accountStatus = 'Disconnected';
-    const disc = {
+    const disc: DisconnectionRecord = {
       id: `disc-${crypto.randomUUID().slice(0, 8)}`,
       consumerId: consumer.id,
       accountNumber: consumer.accountNumber,
       consumerName: `${consumer.firstName} ${consumer.lastName}`,
       disconnectionDate: todayStr,
-      reason: (reason || 'Exceeded configured disconnection threshold').trim(),
+      reason: (reason || `${summary.unpaidMonthsCount} months unpaid bills (${summary.unpaidMonths.join(', ')})`).trim(),
       overdueAmountCents,
+      unpaidMonthsCount: summary.unpaidMonthsCount,
+      unpaidMonths: summary.unpaidMonths,
       responsiblePersonnel: req.authUser!.fullName,
       createdAt: new Date().toISOString(),
     };
     store.db.disconnections.unshift(disc);
 
+    for (const t of store.db.tasks) {
+      if (t.consumerId === consumer.id && t.sourceType === 'disconnection' && t.status !== 'Completed') {
+        t.status = 'Completed';
+        t.updatedAt = new Date().toISOString();
+      }
+    }
+
     store.addNotification({
       title: 'Consumer Disconnected',
-      message: `${consumer.accountNumber} (${disc.consumerName}) disconnected. Outstanding balance: ${formatPeso(overdueAmountCents)}.`,
+      message: `${consumer.accountNumber} (${disc.consumerName}) disconnected (${summary.unpaidMonthsCount} unpaid months). Outstanding payable: ${formatPeso(overdueAmountCents)}.`,
       category: 'disconnection',
       targetModule: 'installations',
       targetRoles: ['Admin', 'Manager', 'Teller', 'Office Clerk'],
@@ -3054,11 +3238,79 @@ async function startServer() {
       module: 'Disconnections',
       affectedRecord: consumer.accountNumber,
       previousValue: 'Active',
-      newValue: `Disconnected (${formatPeso(overdueAmountCents)} unpaid)`,
+      newValue: `Disconnected (${summary.unpaidMonthsCount} unpaid months · ${formatPeso(overdueAmountCents)} payable)`,
     });
     store.save();
     broadcastChange('installations', `Disconnected account ${consumer.accountNumber}`, req.authUser);
     res.status(201).json({ disconnection: disc, consumer });
+  });
+
+  app.post('/api/disconnections/impose-candidates', requireAuth, requirePermission('installations', 'update'), (req: AuthenticatedRequest, res) => {
+    const { consumerIds, reason } = req.body as { consumerIds?: string[]; reason?: string };
+    const unpaidThreshold = store.db.settings.disconnectionUnpaidBillsThreshold || 2;
+    const targetSet = Array.isArray(consumerIds) && consumerIds.length > 0 ? new Set(consumerIds) : null;
+    const todayStr = new Date().toISOString().slice(0, 10);
+
+    const created: DisconnectionRecord[] = [];
+    for (const consumer of store.db.consumers) {
+      if (consumer.isArchived || consumer.accountStatus !== 'Active') continue;
+      if (targetSet && !targetSet.has(consumer.id)) continue;
+      const summary = getConsumerUnpaidBillingSummary(consumer.id);
+      if (summary.unpaidMonthsCount < unpaidThreshold) continue;
+
+      consumer.accountStatus = 'Disconnected';
+      const disc: DisconnectionRecord = {
+        id: `disc-${crypto.randomUUID().slice(0, 8)}`,
+        consumerId: consumer.id,
+        accountNumber: consumer.accountNumber,
+        consumerName: `${consumer.firstName} ${consumer.lastName}`,
+        disconnectionDate: todayStr,
+        reason: (reason || `${summary.unpaidMonthsCount} months unpaid bills (${summary.unpaidMonths.join(', ')})`).trim(),
+        overdueAmountCents: summary.totalPayableCents,
+        unpaidMonthsCount: summary.unpaidMonthsCount,
+        unpaidMonths: summary.unpaidMonths,
+        responsiblePersonnel: req.authUser!.fullName,
+        createdAt: new Date().toISOString(),
+      };
+      store.db.disconnections.unshift(disc);
+      created.push(disc);
+
+      for (const t of store.db.tasks) {
+        if (t.consumerId === consumer.id && t.sourceType === 'disconnection' && t.status !== 'Completed') {
+          t.status = 'Completed';
+          t.updatedAt = new Date().toISOString();
+        }
+      }
+    }
+
+    if (created.length === 0) {
+      res.status(400).json({
+        error: `No active disconnection candidates with ${unpaidThreshold}+ unpaid billing months found.`,
+      });
+      return;
+    }
+
+    store.addNotification({
+      title: 'Batch Disconnections Imposed',
+      message: `Imposed disconnection on ${created.length} consumer account(s) with ${unpaidThreshold}+ unpaid months.`,
+      category: 'disconnection',
+      targetModule: 'installations',
+      targetRoles: ['Admin', 'Manager', 'Teller', 'Office Clerk'],
+    });
+
+    store.addAudit({
+      userId: req.authUser!.id,
+      userName: req.authUser!.fullName,
+      userRole: req.authUser!.role,
+      action: 'Imposed Batch Disconnection on Candidates',
+      module: 'Disconnections',
+      affectedRecord: `${created.length} account(s)`,
+      newValue: created.map((d) => d.accountNumber).join(', '),
+    });
+
+    store.save();
+    broadcastChange('installations', `Imposed disconnection on ${created.length} candidate(s)`, req.authUser);
+    res.status(201).json({ disconnectedCount: created.length, disconnections: created });
   });
 
   app.post('/api/reconnections', requireAuth, requirePermission('installations', 'update'), (req: AuthenticatedRequest, res) => {

@@ -311,6 +311,8 @@ export interface DisconnectionRecord {
   disconnectionDate: string;
   reason: string;
   overdueAmountCents: number;
+  unpaidMonthsCount?: number;
+  unpaidMonths?: string[];
   responsiblePersonnel: string;
   createdAt: string;
 }
