@@ -43,7 +43,6 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
   // Modal Payment Processing (Requirement #4)
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [targetBill, setTargetBill] = useState<BillRecord | null>(null);
-  const [amountPesos, setAmountPesos] = useState('');
   const [cashTenderedPesos, setCashTenderedPesos] = useState('');
   const [method, setMethod] = useState<PaymentMethod>('Cash');
   const [providerReference, setProviderReference] = useState('');
@@ -142,15 +141,26 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
   }, [payments, selectedConsumerId, receiptSearch]);
 
   const cashChangeSummary = useMemo(() => {
-    const parsedAmount = Number(amountPesos || 0);
-    const paymentAmountCents = Number.isNaN(parsedAmount) ? 0 : Math.max(0, toCents(parsedAmount));
+    const baseDueCents = targetBill
+      ? targetBill.remainingBalanceCents
+      : selectedConsumer
+      ? selectedConsumer.outstandingBillCents +
+        (includeInstallations ? selectedConsumer.unpaidInstallationsCents : 0)
+      : 0;
     const hasTenderedInput =
       method === 'Cash' &&
       cashTenderedPesos.trim() !== '' &&
       !Number.isNaN(Number(cashTenderedPesos));
-    const cashTenderedCents = hasTenderedInput
+    const parsedTenderedCents = hasTenderedInput
       ? Math.max(0, toCents(Number(cashTenderedPesos)))
-      : paymentAmountCents;
+      : 0;
+    const paymentAmountCents =
+      baseDueCents > 0
+        ? baseDueCents
+        : allowAdvanceCredit && method === 'Cash' && hasTenderedInput
+        ? parsedTenderedCents
+        : 0;
+    const cashTenderedCents = hasTenderedInput ? parsedTenderedCents : paymentAmountCents;
     const diffCents = cashTenderedCents - paymentAmountCents;
     return {
       paymentAmountCents,
@@ -159,21 +169,15 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
       changeCents: Math.max(0, diffCents),
       shortfallCents: diffCents < 0 ? Math.abs(diffCents) : 0,
     };
-  }, [amountPesos, cashTenderedPesos, method]);
+  }, [targetBill, selectedConsumer, includeInstallations, allowAdvanceCredit, cashTenderedPesos, method]);
 
   const openPaymentModal = (billForTarget?: BillRecord | null) => {
     if (!selectedConsumer) return;
     setTargetBill(billForTarget || null);
     if (billForTarget) {
-      setAmountPesos((billForTarget.remainingBalanceCents / 100).toFixed(2));
       setIncludeInstallations(false);
       setIncludeReconnection(false);
     } else {
-      setAmountPesos(
-        selectedConsumer.totalPayableCents > 0
-          ? (selectedConsumer.totalPayableCents / 100).toFixed(2)
-          : ''
-      );
       setIncludeInstallations(true);
       setIncludeReconnection(true);
     }
@@ -187,6 +191,13 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
   const handleProcessPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedConsumerId) return;
+    if (cashChangeSummary.paymentAmountCents <= 0) {
+      await showErrorAlert(
+        'No Payable Balance',
+        'There is no outstanding amount selected to pay.'
+      );
+      return;
+    }
     if (method === 'Cash' && cashChangeSummary.hasTenderedInput && cashChangeSummary.shortfallCents > 0) {
       await showErrorAlert(
         'Insufficient Cash Tendered',
@@ -200,7 +211,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
         method: 'POST',
         body: JSON.stringify({
           consumerId: selectedConsumerId,
-          amountPesos: Number(amountPesos),
+          amountPesos: Number((cashChangeSummary.paymentAmountCents / 100).toFixed(2)),
           cashTenderedPesos:
             method === 'Cash' && cashChangeSummary.hasTenderedInput
               ? Number(cashTenderedPesos)
@@ -216,7 +227,6 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
       setShowPaymentModal(false);
       setTargetBill(null);
       setProviderReference('');
-      setAmountPesos('');
       setCashTenderedPesos('');
       await load();
       setReceipt(res.payment);
@@ -772,54 +782,39 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
                 <div className="mt-1 flex justify-between">
                   <span className="text-slate-500">Total Account Payable:</span>
                   <span className="font-mono font-bold tabular-nums text-red-700 dark:text-red-400">
-                    {formatPeso(selectedConsumer.totalPayableCents)}
+                    {formatPeso(cashChangeSummary.paymentAmountCents)}
                   </span>
                 </div>
               )}
+              <div className="mt-1.5 flex justify-between border-t border-slate-200 pt-1.5 dark:border-slate-800">
+                <span className="font-medium text-slate-600 dark:text-slate-300">Amount to Pay:</span>
+                <span className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {formatPeso(cashChangeSummary.paymentAmountCents)}
+                </span>
+              </div>
             </div>
 
             <div className="mt-4 space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Payment Amount (₱)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min="1"
-                    step="0.01"
-                    value={amountPesos}
-                    onChange={(e) => setAmountPesos(e.target.value)}
-                    placeholder="0.00"
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm font-semibold dark:border-slate-700 dark:bg-slate-950"
-                  />
-                  <span className="mt-1 block text-[11px] text-slate-500">
-                    Min partial installment: {formatPeso(settings.minimumInstallmentCents)}
-                  </span>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Payment Method
-                  </label>
-                  <select
-                    value={method}
-                    onChange={(e) => {
-                      const nextMethod = e.target.value as PaymentMethod;
-                      setMethod(nextMethod);
-                      if (nextMethod !== 'Cash') {
-                        setCashTenderedPesos('');
-                      }
-                    }}
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
-                  >
-                    <option value="Cash">Cash (Counter)</option>
-                    <option value="GCash">GCash (Verified Merchant Ref)</option>
-                    <option value="Online Gateway">Online Payment Gateway</option>
-                    <option value="Bank Transfer">Bank Transfer</option>
-                  </select>
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Payment Method
+                </label>
+                <select
+                  value={method}
+                  onChange={(e) => {
+                    const nextMethod = e.target.value as PaymentMethod;
+                    setMethod(nextMethod);
+                    if (nextMethod !== 'Cash') {
+                      setCashTenderedPesos('');
+                    }
+                  }}
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="Cash">Cash (Counter)</option>
+                  <option value="GCash">GCash (Verified Merchant Ref)</option>
+                  <option value="Online Gateway">Online Payment Gateway</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                </select>
               </div>
 
               {method === 'Cash' && (
@@ -970,6 +965,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ user, settings, refr
                 type="submit"
                 disabled={
                   submitting ||
+                  cashChangeSummary.paymentAmountCents <= 0 ||
                   (method === 'Cash' &&
                     cashChangeSummary.hasTenderedInput &&
                     cashChangeSummary.shortfallCents > 0)
